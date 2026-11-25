@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef A510_KNL_H
+#define A510_KNL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../kernel/NativeAdrenoABI_v2.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Transport abstraction for userspace libvulkan_a510 -> kernel NativeAdrenoABI v2.
+ * On Darwin/iPadOS this binds to IOKit IOConnectCallStructMethod + IOConnectMapMemory64;
+ * on host tests this binds directly to a510_dispatch_call(). */
+typedef struct {
+    void *ctx;
+    int (*call_struct)(void *ctx,
+                       uint32_t method,
+                       const void *in_buf,
+                       size_t in_size,
+                       void *out_buf,
+                       size_t out_size);
+    void *(*map_token)(void *ctx, uint32_t token, uint64_t bytes);
+    void (*unmap_token)(void *ctx, uint32_t token, void *ptr, uint64_t bytes);
+} A510KnlTransport;
+
+typedef struct {
+    A510KnlTransport transport;
+    struct NativeAdrenoAbiParams params;
+    struct NativeAdrenoAbiDeviceInfo info;
+    uint64_t va_cursor;
+    uint64_t va_end;
+} A510KnlDevice;
+
+typedef struct {
+    uint64_t handle;
+    uint64_t iova;
+    uint64_t bytes;
+    uint32_t cpu_token;
+    void *cpu_ptr;
+    bool imported;
+} A510KnlBo;
+
+int a510_knl_open(A510KnlDevice *dev, const A510KnlTransport *transport);
+int a510_knl_bo_alloc(A510KnlDevice *dev,
+                      uint64_t bytes,
+                      uint32_t align_log2,
+                      bool writeback,
+                      A510KnlBo *out_bo);
+int a510_knl_bo_import_host(A510KnlDevice *dev,
+                            void *host_ptr,
+                            uint64_t bytes,
+                            A510KnlBo *out_bo);
+int a510_knl_bo_cpu_map(A510KnlDevice *dev, A510KnlBo *bo);
+int a510_knl_bo_free(A510KnlDevice *dev, A510KnlBo *bo);
+int a510_knl_submit_ib(A510KnlDevice *dev,
+                       uint64_t queue,
+                       const A510KnlBo *ib_bo,
+                       uint64_t offset_bytes,
+                       uint64_t size_bytes,
+                       uint64_t *out_fence);
+int a510_knl_wait_fence(A510KnlDevice *dev, uint64_t fence, uint64_t timeout_ns);
+int a510_knl_get_timestamp(A510KnlDevice *dev, uint64_t *out_ticks);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

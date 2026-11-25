@@ -1,0 +1,3379 @@
+[
+  {
+    "path": "/soc/qcom,iommu@1f00000",
+    "props": {
+      "compatible": [
+        "qcom,msm-smmu-v2",
+        "qcom,msm-mmu-500"
+      ],
+      "#address-cells": "0x1 (1)",
+      "#size-cells": "0x1 (1)",
+      "ranges": true,
+      "reg": [
+        "0x1f00000",
+        "0x10000"
+      ],
+      "reg-names": "iommu_base",
+      "interrupts": [
+        "0x0",
+        "0x2b",
+        "0x0",
+        "0x0",
+        "0x2a",
+        "0x0"
+      ],
+      "interrupt-names": [
+        "global_cfg_NS_irq",
+        "global_cfg_S_irq"
+      ],
+      "label": "gfx_iommu",
+      "qcom,iommu-secure-id": "0x12 (18)",
+      "clocks": [
+        "0x2a",
+        "0x75eaefa5",
+        "0x2b",
+        "0x59505e55"
+      ],
+      "clock-names": [
+        "iface_clk",
+        "core_clk"
+      ],
+      "status": "ok",
+      "linux,phandle": "0xaa (170)",
+      "phandle": "0xaa (170)"
+    },
+    "children": [
+      {
+        "name": "qcom,iommu-ctx@1f08000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1f08000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0xf0",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x0 (0)",
+          "qcom,iommu-sid-mask": "0x400 (1024)",
+          "label": "gfx3d_user"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1f09000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1f09000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0xf1",
+            "0x0",
+            "0x0",
+            "0xf1",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2 (2)",
+          "qcom,iommu-sid-mask": "0x401 (1025)",
+          "label": "gfx3d_secure"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1f0a000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1f0a000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0xf2",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x1 (1)",
+          "qcom,iommu-sid-mask": "0x400 (1024)",
+          "label": "gfx3d_priv"
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/qcom,iommu@1e00000",
+    "props": {
+      "compatible": [
+        "qcom,msm-smmu-v2",
+        "qcom,msm-mmu-500"
+      ],
+      "#address-cells": "0x1 (1)",
+      "#size-cells": "0x1 (1)",
+      "ranges": true,
+      "reg": [
+        "0x1e00000",
+        "0x40000"
+      ],
+      "reg-names": "iommu_base",
+      "interrupts": [
+        "0x0",
+        "0x29",
+        "0x0",
+        "0x0",
+        "0x26",
+        "0x0"
+      ],
+      "interrupt-names": [
+        "global_cfg_NS_irq",
+        "global_cfg_S_irq"
+      ],
+      "label": "apps_iommu",
+      "qcom,iommu-secure-id": "0x11 (17)",
+      "clocks": [
+        "0x2a",
+        "0x75eaefa5",
+        "0x2a",
+        "0xaf56a329"
+      ],
+      "clock-names": [
+        "iface_clk",
+        "core_clk"
+      ],
+      "qcom,cb-base-offset": "0x20000 (131072)",
+      "status": "ok",
+      "linux,phandle": "0x172 (370)",
+      "phandle": "0x172 (370)"
+    },
+    "children": [
+      {
+        "name": "qcom,iommu-ctx@1e20000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e20000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0xfe",
+            "0x0",
+            "0x0",
+            "0xfe",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2c00 (11264)",
+          "label": "adsp_elf"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e21000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e21000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0xff",
+            "0x0",
+            "0x0",
+            "0xff",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2c02 (11266)",
+          "label": "adsp_sec_pixel"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e22000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e22000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x35",
+            "0x0",
+            "0x0",
+            "0x35",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2c03 (11267)",
+          "label": "adsp_sec_bitstream"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e23000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e23000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x36",
+            "0x0",
+            "0x0",
+            "0x36",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x980",
+            "0x986",
+            "0x903",
+            "0x3180",
+            "0x3186",
+            "0x3103"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x0",
+            "0x20",
+            "0x0",
+            "0x0",
+            "0x20"
+          ],
+          "label": "venus_fw",
+          "qcom,report-error-on-fault": true
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e24000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e24000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x3a",
+            "0x0",
+            "0x0",
+            "0x3a",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x940",
+            "0x905",
+            "0x907",
+            "0x908",
+            "0x90d",
+            "0x925",
+            "0x92d",
+            "0x3140",
+            "0x3105",
+            "0x3107",
+            "0x3108",
+            "0x310d",
+            "0x3125",
+            "0x312d"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x0",
+            "0x8",
+            "0x20",
+            "0x0",
+            "0x0",
+            "0x0",
+            "0x0",
+            "0x0",
+            "0x8",
+            "0x20",
+            "0x0",
+            "0x0",
+            "0x0"
+          ],
+          "label": "venus_sec_non_pixel",
+          "qcom,report-error-on-fault": true,
+          "linux,phandle": "0x2f (47)",
+          "phandle": "0x2f (47)"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e25000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e25000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x3c",
+            "0x0",
+            "0x0",
+            "0x3c",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x902",
+            "0x90e",
+            "0x909",
+            "0x3102",
+            "0x310e",
+            "0x3109"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x8",
+            "0x0",
+            "0x2",
+            "0x8",
+            "0x0",
+            "0x2"
+          ],
+          "label": "venus_sec_bitstream",
+          "qcom,report-error-on-fault": true,
+          "linux,phandle": "0x2d (45)",
+          "phandle": "0x2d (45)"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e26000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e26000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x3d",
+            "0x0",
+            "0x0",
+            "0x3d",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x904",
+            "0x90c",
+            "0x910",
+            "0x3104",
+            "0x310c",
+            "0x3110"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x20",
+            "0x0",
+            "0x0",
+            "0x20",
+            "0x0"
+          ],
+          "label": "venus_sec_pixel",
+          "qcom,report-error-on-fault": true,
+          "linux,phandle": "0x2e (46)",
+          "phandle": "0x2e (46)"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e27000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e27000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x4c",
+            "0x0",
+            "0x0",
+            "0x4c",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x926",
+            "0x929",
+            "0x3126",
+            "0x3129"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x2",
+            "0x0",
+            "0x2"
+          ],
+          "label": "venus_enc",
+          "qcom,report-error-on-fault": true
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e28000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e28000",
+            "0x1000"
+          ],
+          "qcom,secure-context": true,
+          "interrupts": [
+            "0x0",
+            "0x4d",
+            "0x0",
+            "0x0",
+            "0x4d",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0xc01",
+            "0x2401"
+          ],
+          "label": "mdp_1"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e29000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e29000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x50",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x40 (64)",
+          "qcom,iommu-sid-mask": "0x1 (1)",
+          "label": "periph_rpm"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e2a000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e2a000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x5e",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x1c0",
+            "0x1ca",
+            "0x1cc",
+            "0x1d0",
+            "0x1e0",
+            "0x1f0"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x7",
+            "0x1",
+            "0x3",
+            "0xf",
+            "0xf",
+            "0x1"
+          ],
+          "label": "lpass"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e2b000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e2b000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x65",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x1801",
+            "0x1802",
+            "0x1804"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x1",
+            "0x0"
+          ],
+          "label": "pronto_pil"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e2c000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e2c000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x66",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x1004 (4100)",
+          "qcom,iommu-sid-mask": "0x2 (2)",
+          "label": "q6"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e2f000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e2f000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x69",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2c01 (11265)",
+          "label": "adsp_io",
+          "linux,phandle": "0x30 (48)",
+          "phandle": "0x30 (48)"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e30000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e30000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x6a",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2c04 (11268)",
+          "label": "adsp_opendsp"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e31000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e31000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x6d",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x2c05",
+            "0x2c06",
+            "0x2c08",
+            "0x2c0c"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x0",
+            "0x1",
+            "0x3",
+            "0x0"
+          ],
+          "label": "adsp_shared"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e32000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e32000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x6e",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x1d4 (468)",
+          "qcom,iommu-sid-mask": "0x1 (1)",
+          "label": "lpass_stream"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e33000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e33000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x6f",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2000 (8192)",
+          "label": "cpp"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e34000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e34000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x70",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x1c00 (7168)",
+          "label": "jpeg_enc0"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e35000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e35000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x71",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x400",
+            "0x3400"
+          ],
+          "label": "vfe"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e36000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e36000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x72",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x800",
+            "0x807",
+            "0x808",
+            "0x80c",
+            "0x810",
+            "0x821",
+            "0x828",
+            "0x82b",
+            "0x82c",
+            "0x831",
+            "0x3000",
+            "0x3007",
+            "0x3008",
+            "0x300c",
+            "0x3010",
+            "0x3021",
+            "0x3028",
+            "0x302b",
+            "0x302c",
+            "0x3031"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x1",
+            "0x0",
+            "0x3",
+            "0x3",
+            "0x1",
+            "0x0",
+            "0x1",
+            "0x0",
+            "0x1",
+            "0x0",
+            "0x1",
+            "0x0",
+            "0x3",
+            "0x3",
+            "0x1",
+            "0x0",
+            "0x1",
+            "0x0",
+            "0x1",
+            "0x0"
+          ],
+          "label": "venus_ns",
+          "qcom,report-error-on-fault": true,
+          "linux,phandle": "0x2c (44)",
+          "phandle": "0x2c (44)"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e37000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e37000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x73",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0xc00",
+            "0x2400"
+          ],
+          "label": "mdp_0"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e38000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e38000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x74",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": [
+            "0x1806",
+            "0x1808",
+            "0x180c"
+          ],
+          "qcom,iommu-sid-mask": [
+            "0x1",
+            "0x3",
+            "0x1"
+          ],
+          "label": "pronto_buf"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e39000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e39000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x75",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x1400 (5120)",
+          "label": "mss_nav"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e3a000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e3a000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x76",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2800 (10240)",
+          "label": "ipa_shared"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e3b000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e3b000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x77",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2802 (10242)",
+          "label": "ipa_wlan"
+        }
+      },
+      {
+        "name": "qcom,iommu-ctx@1e3c000",
+        "props": {
+          "compatible": "qcom,msm-smmu-v2-ctx",
+          "reg": [
+            "0x1e3c000",
+            "0x1000"
+          ],
+          "interrupts": [
+            "0x0",
+            "0x78",
+            "0x0"
+          ],
+          "qcom,iommu-ctx-sids": "0x2804 (10244)",
+          "label": "ipa_uc"
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/qcom,iommu-domains",
+    "props": {
+      "compatible": "qcom,iommu-domains"
+    },
+    "children": [
+      {
+        "name": "qcom,iommu-domain1",
+        "props": {
+          "label": "venus_ns",
+          "qcom,iommu-contexts": "0x2c (44)",
+          "qcom,virtual-addr-pool": [
+            "0x5dc00000",
+            "0x7f000000",
+            "0xdcc00000",
+            "0x1000000"
+          ],
+          "linux,phandle": "0x11d (285)",
+          "phandle": "0x11d (285)"
+        }
+      },
+      {
+        "name": "qcom,iommu-domain2",
+        "props": {
+          "label": "venus_sec_bitstream",
+          "qcom,iommu-contexts": "0x2d (45)",
+          "qcom,virtual-addr-pool": [
+            "0x4b000000",
+            "0x12c00000"
+          ],
+          "qcom,secure-domain": true,
+          "linux,phandle": "0x11e (286)",
+          "phandle": "0x11e (286)"
+        }
+      },
+      {
+        "name": "qcom,iommu-domain3",
+        "props": {
+          "label": "venus_sec_pixel",
+          "qcom,iommu-contexts": "0x2e (46)",
+          "qcom,virtual-addr-pool": [
+            "0x25800000",
+            "0x25800000"
+          ],
+          "qcom,secure-domain": true,
+          "linux,phandle": "0x11f (287)",
+          "phandle": "0x11f (287)"
+        }
+      },
+      {
+        "name": "qcom,iommu-domain4",
+        "props": {
+          "label": "venus_sec_non_pixel",
+          "qcom,iommu-contexts": "0x2f (47)",
+          "qcom,virtual-addr-pool": [
+            "0x1000000",
+            "0x24800000"
+          ],
+          "qcom,secure-domain": true,
+          "linux,phandle": "0x120 (288)",
+          "phandle": "0x120 (288)"
+        }
+      },
+      {
+        "name": "qcom,iommu-domain5",
+        "props": {
+          "label": "lpass_audio",
+          "qcom,iommu-contexts": "0x30 (48)",
+          "qcom,virtual-addr-pool": [
+            "0x10000000",
+            "0xfffffff"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/ad-hoc-bus/mas-oxili",
+    "props": {
+      "cell-id": "0x1a (26)",
+      "label": "mas-oxili",
+      "qcom,buswidth": "0x10 (16)",
+      "qcom,agg-ports": "0x2 (2)",
+      "qcom,ap-owned": true,
+      "qcom,qport": [
+        "0x10",
+        "0x11"
+      ],
+      "qcom,qos-mode": [
+        "bypass"
+      ],
+      "qcom,vrail-comp": "0xc8 (200)",
+      "qcom,connections": [
+        "0x62",
+        "0x61"
+      ],
+      "qcom,bus-dev": "0x63 (99)",
+      "qcom,mas-rpm-id": "0x6 (6)",
+      "qcom,blacklist": [
+        "0x5b",
+        "0x5e",
+        "0x5a",
+        "0x5c",
+        "0x64",
+        "0x5d"
+      ]
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/rpm_etm0",
+    "props": {
+      "compatible": "qcom,coresight-remote-etm",
+      "coresight-id": "0x39 (57)",
+      "coresight-name": [
+        "coresight-rpm-etm0"
+      ],
+      "coresight-nr-inports": "0x0 (0)",
+      "coresight-outports": "0x0 (0)",
+      "coresight-child-list": "0x9d (157)",
+      "coresight-child-ports": "0x0 (0)",
+      "qcom,inst-id": "0x4 (4)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-log@29dc00",
+    "props": {
+      "compatible": "qcom,rpm-log",
+      "reg": [
+        "0x29dc00",
+        "0x4000"
+      ],
+      "qcom,rpm-addr-phys": "0x200000 (2097152)",
+      "qcom,offset-version": "0x4 (4)",
+      "qcom,offset-page-buffer-addr": "0x24 (36)",
+      "qcom,offset-log-len": "0x28 (40)",
+      "qcom,offset-log-len-mask": "0x2c (44)",
+      "qcom,offset-page-indices": "0x38 (56)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/memory@0x200000",
+    "props": {
+      "compatible": "qcom,rpm-msg-ram",
+      "reg": [
+        "0x200000",
+        "0x1000",
+        "0x290000",
+        "0x1000"
+      ],
+      "linux,phandle": "0xa5 (165)",
+      "phandle": "0xa5 (165)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/rpm-memory@0x60000",
+    "props": {
+      "compatible": "qcom,rpm-code-ram",
+      "reg": [
+        "0x60000",
+        "0x5000"
+      ],
+      "linux,phandle": "0xa6 (166)",
+      "phandle": "0xa6 (166)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-stats@200000",
+    "props": {
+      "compatible": "qcom,rpm-stats",
+      "reg": [
+        "0x200000",
+        "0x1000",
+        "0x290014",
+        "0x4",
+        "0x29001c",
+        "0x4"
+      ],
+      "reg-names": [
+        "phys_addr_base",
+        "offset_addr",
+        "heap_phys_addrbase"
+      ],
+      "qcom,sleep-stats-version": "0x2 (2)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-master-stats@60150",
+    "props": {
+      "compatible": "qcom,rpm-master-stats",
+      "reg": [
+        "0x60150",
+        "0x5000"
+      ],
+      "qcom,masters": [
+        "APSS",
+        "MPSS",
+        "PRONTO",
+        "TZ",
+        "LPASS"
+      ],
+      "qcom,master-stats-version": "0x2 (2)",
+      "qcom,master-offset": "0x1000 (4096)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-rbcpr-stats@0x29daa0",
+    "props": {
+      "compatible": "qcom,rpmrbcpr-stats",
+      "reg": [
+        "0x29daa0",
+        "0x1a0000"
+      ],
+      "qcom,start-offset": "0x190010 (1638416)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,kgsl-busmon",
+    "props": {
+      "label": "kgsl-busmon",
+      "compatible": "qcom,kgsl-busmon"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,kgsl-3d0@01c00000",
+    "props": {
+      "label": "kgsl-3d0",
+      "compatible": [
+        "qcom,kgsl-3d0",
+        "qcom,kgsl-3d"
+      ],
+      "reg": [
+        "0x1c00000",
+        "0x40000",
+        "0x1c40000",
+        "0x10000",
+        "0xa0000",
+        "0x4800"
+      ],
+      "reg-names": [
+        "kgsl_3d0_reg_memory",
+        "kgsl_3d0_shader_memory",
+        "qfprom_memory"
+      ],
+      "interrupts": [
+        "0x0",
+        "0x21",
+        "0x0"
+      ],
+      "interrupt-names": "kgsl_3d0_irq",
+      "qcom,id": "0x0 (0)",
+      "qcom,chipid": "0x5010000 (83951616)",
+      "qcom,initial-pwrlevel": "0x5 (5)",
+      "qcom,idle-timeout": "0x50 (80)",
+      "qcom,strtstp-sleepwake": true,
+      "qcom,pm-qos-active-latency": "0x191 (401)",
+      "qcom,pm-qos-wakeup-latency": "0x65 (101)",
+      "qcom,l2pc-cpu-mask": "0xf0 (240)",
+      "qcom,clk-map": "0xf9e (3998)",
+      "clocks": [
+        "0x2b",
+        "0x49a51fd9",
+        "0x2b",
+        "0xd15c8a00",
+        "0x2b",
+        "0x5620913a",
+        "0x2b",
+        "0x3edd69ad",
+        "0x2b",
+        "0xb432168e",
+        "0x2b",
+        "0x59505e55",
+        "0x2b",
+        "0x18bb9a90",
+        "0x2b",
+        "0xe66048ad",
+        "0x2b",
+        "0x1180db06",
+        "0x2b",
+        "0xae18e54d"
+      ],
+      "clock-names": [
+        "core_clk",
+        "iface_clk",
+        "mem_clk",
+        "mem_iface_clk",
+        "gtcu_iface_clk",
+        "gtcu_clk",
+        "gtbu_clk",
+        "gtbu1_clk",
+        "rbbmtimer_clk",
+        "aon_clk"
+      ],
+      "qcom,gpubw-dev": "0xa7 (167)",
+      "qcom,bus-control": true,
+      "qcom,bus-width": "0x20 (32)",
+      "qcom,msm-bus,name": [
+        "grp3d"
+      ],
+      "qcom,msm-bus,num-cases": "0xb (11)",
+      "qcom,msm-bus,num-paths": "0x1 (1)",
+      "qcom,msm-bus,vectors-KBps": "<44 u32 cells>",
+      "vddcx-supply": "phandle 0xa8 -> /soc/qcom,gdsc@185904c",
+      "vdd-supply": "phandle 0xa9 -> /soc/qcom,gdsc@185901c",
+      "iommu": "0xaa (170)",
+      "coresight-id": "0x43 (67)",
+      "coresight-name": [
+        "coresight-gfx"
+      ],
+      "coresight-nr-inports": "0x0 (0)",
+      "coresight-outports": "0x0 (0)",
+      "coresight-child-list": "0x9d (157)",
+      "coresight-child-ports": "0x4 (4)",
+      "qcom,popp-enable": true,
+      "qcom,gpu-fuse-numconfigs": "0x2 (2)",
+      "qcom,gpu-fuse-config": [
+        "0x4160",
+        "0x14",
+        "0x1",
+        "0x120",
+        "0x1f",
+        "0x1"
+      ],
+      "qcom,gpu-speed-numplans": "0x3 (3)",
+      "qcom,gpu-speed-plan": [
+        "0x0",
+        "0x0",
+        "0x2",
+        "0x1",
+        "0x3",
+        "0x0"
+      ],
+      "linux,phandle": "0xc5 (197)",
+      "phandle": "0xc5 (197)"
+    },
+    "children": [
+      {
+        "name": "qcom,gpu-speed-config@0",
+        "props": {
+          "compatible": "gpu-speed-config@0",
+          "qcom,initial-pwrlevel": "0x5 (5)"
+        }
+      },
+      {
+        "name": "qcom,gpu-speed-config@1",
+        "props": {
+          "compatible": "gpu-speed-config@1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/clock-controller@b111000",
+    "props": {
+      "compatible": "qcom,8976-l2ccc",
+      "reg": [
+        "0xb111000",
+        "0x1000"
+      ],
+      "reg-names": "l2-base",
+      "linux,phandle": "0xe (14)",
+      "phandle": "0xe (14)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b011000",
+    "props": {
+      "compatible": "qcom,8976-l2ccc",
+      "reg": [
+        "0xb011000",
+        "0x1000"
+      ],
+      "reg-names": "l2-base",
+      "qcom,vctl-val": "0xb8 (184)",
+      "linux,phandle": "0x1a (26)",
+      "phandle": "0x1a (26)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b188000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb188000",
+        "0x1000"
+      ],
+      "linux,phandle": "0xb (11)",
+      "phandle": "0xb (11)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b198000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb198000",
+        "0x1000"
+      ],
+      "linux,phandle": "0xf (15)",
+      "phandle": "0xf (15)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b1a8000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb1a8000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x11 (17)",
+      "phandle": "0x11 (17)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b1b8000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb1b8000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x13 (19)",
+      "phandle": "0x13 (19)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b088000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb088000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x16 (22)",
+      "phandle": "0x16 (22)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b098000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb098000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x1c (28)",
+      "phandle": "0x1c (28)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b0a8000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb0a8000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x20 (32)",
+      "phandle": "0x20 (32)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/clock-controller@b0b8000",
+    "props": {
+      "compatible": "qcom,arm-cortex-acc",
+      "reg": [
+        "0xb0b8000",
+        "0x1000"
+      ],
+      "linux,phandle": "0x24 (36)",
+      "phandle": "0x24 (36)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gcc@1800000",
+    "props": {
+      "compatible": "qcom,gcc-8976",
+      "reg": [
+        "0x1800000",
+        "0x80000"
+      ],
+      "reg-names": "cc_base",
+      "vdd_dig-supply": "phandle 0xc3 -> /soc/qcom,rpm-smd/rpm-regulator-smpa2/regulator-s2-level",
+      "#clock-cells": "0x1 (1)",
+      "linux,phandle": "0x2a (42)",
+      "phandle": "0x2a (42)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gcc-gfx@1800000",
+    "props": {
+      "compatible": "qcom,gcc-gfx-8976",
+      "reg": [
+        "0x1800000",
+        "0x80000"
+      ],
+      "reg-names": "cc_base",
+      "vdd_gfx-supply": "phandle 0xc4 -> /soc/regulator@98000",
+      "gpu_handle": "0xc5 (197)",
+      "qcom,gfxfreq-corner": [
+        "0x0",
+        "0x0",
+        "0x7f28155",
+        "0x1",
+        "0xbebc200",
+        "0x2",
+        "0xfe502ab",
+        "0x3",
+        "0x11e1a300",
+        "0x4",
+        "0x15daf0b0",
+        "0x5",
+        "0x19bfcc00",
+        "0x6",
+        "0x1c9c3800",
+        "0x7",
+        "0x20c85580",
+        "0x8",
+        "0x23c34600",
+        "0x9"
+      ],
+      "#clock-cells": "0x1 (1)",
+      "linux,phandle": "0x2b (43)",
+      "phandle": "0x2b (43)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gcc-mdss@1800000",
+    "props": {
+      "compatible": "qcom,gcc-mdss-8976",
+      "reg": [
+        "0x1800000",
+        "0x80000"
+      ],
+      "reg-names": "cc_base",
+      "clocks": [
+        "0xc6",
+        "0x5767c287",
+        "0xc6",
+        "0x44539836",
+        "0xc7",
+        "0xce233fcf",
+        "0xc7",
+        "0x73e88d02"
+      ],
+      "clock-names": [
+        "pclk0_src",
+        "byte0_src",
+        "pclk1_src",
+        "byte1_src"
+      ],
+      "#clock-cells": "0x1 (1)",
+      "linux,phandle": "0xb4 (180)",
+      "phandle": "0xb4 (180)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,msm-thermal/qcom,vdd-gfx-rstr",
+    "props": {
+      "qcom,vdd-rstr-reg": [
+        "0x7664642d",
+        "0x67667800"
+      ],
+      "qcom,levels": [
+        "0x6",
+        "0x9",
+        "0x9"
+      ],
+      "qcom,min-level": "0x1 (1)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd",
+    "props": {
+      "compatible": "qcom,rpm-smd",
+      "rpm-channel-name": [
+        "rpm_requests"
+      ],
+      "rpm-channel-type": "0xf (15)"
+    },
+    "children": [
+      {
+        "name": "rpm-regulator-smpa1",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "smpa"
+          ],
+          "qcom,resource-id": "0x1 (1)",
+          "qcom,regulator-type": "0x1 (1)",
+          "qcom,hpm-min-load": "0x186a0 (100000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-smpa2",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "smpa"
+          ],
+          "qcom,resource-id": "0x2 (2)",
+          "qcom,regulator-type": "0x1 (1)",
+          "qcom,hpm-min-load": "0x186a0 (100000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-smpa3",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "smpa"
+          ],
+          "qcom,resource-id": "0x3 (3)",
+          "qcom,regulator-type": "0x1 (1)",
+          "qcom,hpm-min-load": "0x186a0 (100000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-smpa4",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "smpa"
+          ],
+          "qcom,resource-id": "0x4 (4)",
+          "qcom,regulator-type": "0x1 (1)",
+          "qcom,hpm-min-load": "0x186a0 (100000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-smpa6",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "smpa"
+          ],
+          "qcom,resource-id": "0x6 (6)",
+          "qcom,regulator-type": "0x1 (1)",
+          "qcom,hpm-min-load": "0x186a0 (100000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa1",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x1 (1)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa2",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x2 (2)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa3",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x3 (3)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa5",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x5 (5)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa6",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x6 (6)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa7",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x7 (7)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa8",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x8 (8)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa9",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x9 (9)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa10",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xa (10)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa11",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xb (11)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa12",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xc (12)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa13",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xd (13)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x1388 (5000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa14",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xe (14)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x1388 (5000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa15",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0xf (15)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x1388 (5000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa16",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x10 (16)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x1388 (5000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa17",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x11 (17)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa19",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x13 (19)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa22",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x16 (22)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-ldoa23",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "ldoa"
+          ],
+          "qcom,resource-id": "0x17 (23)",
+          "qcom,regulator-type": "0x0 (0)",
+          "qcom,hpm-min-load": "0x2710 (10000)",
+          "status": "okay"
+        }
+      },
+      {
+        "name": "rpm-regulator-clk0",
+        "props": {
+          "compatible": "qcom,rpm-smd-regulator-resource",
+          "qcom,resource-name": [
+            "clk0"
+          ],
+          "qcom,resource-id": "0x3 (3)",
+          "qcom,regulator-type": "0x1 (1)",
+          "status": "disabled"
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa1/regulator-s1",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s1"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0xf4240 (1000000)",
+      "regulator-max-microvolt": "0x11bd04 (1162500)",
+      "qcom,init-voltage": "0xf4240 (1000000)",
+      "linux,phandle": "0x133 (307)",
+      "phandle": "0x133 (307)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa2/regulator-s2",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s2"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "disabled"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa2/regulator-s2-level",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "0x706d3839",
+        "0x35305f73",
+        "0x325f6c65",
+        "0x76656c00"
+      ],
+      "qcom,set": "0x3 (3)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x180 (384)",
+      "qcom,init-voltage-level": "0x10 (16)",
+      "qcom,use-voltage-level": true,
+      "linux,phandle": "0xc3 (195)",
+      "phandle": "0xc3 (195)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa2/regulator-s2-floor-level",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s2_floor_level"
+      ],
+      "qcom,set": "0x3 (3)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x180 (384)",
+      "qcom,use-voltage-floor-level": true,
+      "qcom,always-send-voltage": true,
+      "linux,phandle": "0xd5 (213)",
+      "phandle": "0xd5 (213)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa2/regulator-s2-level-ao",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s2_level_ao"
+      ],
+      "qcom,set": "0x1 (1)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x180 (384)",
+      "qcom,use-voltage-level": true,
+      "linux,phandle": "0x11a (282)",
+      "phandle": "0x11a (282)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa3/regulator-s3",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s3"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1437c8 (1325000)",
+      "regulator-max-microvolt": "0x1437c8 (1325000)",
+      "qcom,init-voltage": "0x1437c8 (1325000)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa4/regulator-s4",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s4"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1f47d0 (2050000)",
+      "regulator-max-microvolt": "0x1f47d0 (2050000)",
+      "qcom,init-voltage": "0x1f47d0 (2050000)",
+      "linux,phandle": "0x128 (296)",
+      "phandle": "0x128 (296)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s6"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "disabled"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "0x706d3839",
+        "0x35305f73",
+        "0x365f6c65",
+        "0x76656c00"
+      ],
+      "qcom,set": "0x3 (3)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x1c0 (448)",
+      "qcom,init-voltage-level": "0x10 (16)",
+      "qcom,use-voltage-level": true,
+      "qcom,always-send-voltage": true,
+      "linux,phandle": "0x109 (265)",
+      "phandle": "0x109 (265)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level-ao",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s6_level_ao"
+      ],
+      "qcom,set": "0x1 (1)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x1c0 (448)",
+      "qcom,use-voltage-level": true,
+      "qcom,always-send-voltage": true,
+      "linux,phandle": "0xc8 (200)",
+      "phandle": "0xc8 (200)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level-so",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s6_level_so"
+      ],
+      "qcom,set": "0x2 (2)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x1c0 (448)",
+      "qcom,init-voltage-level": "0x10 (16)",
+      "qcom,use-voltage-level": true
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-floor-level",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_s6_floor_level"
+      ],
+      "qcom,set": "0x3 (3)",
+      "regulator-min-microvolt": "0x10 (16)",
+      "regulator-max-microvolt": "0x1c0 (448)",
+      "qcom,use-voltage-floor-level": true,
+      "qcom,always-send-voltage": true,
+      "linux,phandle": "0xd4 (212)",
+      "phandle": "0xd4 (212)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa1/regulator-l1",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l1"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x124f80 (1200000)",
+      "regulator-max-microvolt": "0x124f80 (1200000)",
+      "qcom,init-voltage": "0x124f80 (1200000)",
+      "linux,phandle": "0xb2 (178)",
+      "phandle": "0xb2 (178)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa2/regulator-l2",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l2"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x124f80 (1200000)",
+      "regulator-max-microvolt": "0x124f80 (1200000)",
+      "qcom,init-voltage": "0x124f80 (1200000)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa3/regulator-l3",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l3"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0xf4240 (1000000)",
+      "regulator-max-microvolt": "0x10c8e0 (1100000)",
+      "qcom,init-voltage": "0xf4240 (1000000)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa5/regulator-l5",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l5"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x1b7740 (1800000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0xd9 (217)",
+      "phandle": "0xd9 (217)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa6/regulator-l6",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l6"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x1b7740 (1800000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "regulator-always-on": true,
+      "linux,phandle": "0xb3 (179)",
+      "phandle": "0xb3 (179)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa7/regulator-l7",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l7"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x1b7740 (1800000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0x10a (266)",
+      "phandle": "0x10a (266)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa7/regulator-l7-ao",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l7_ao"
+      ],
+      "qcom,set": "0x1 (1)",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x1b7740 (1800000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0xc9 (201)",
+      "phandle": "0xc9 (201)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa8/regulator-l8",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l8"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2c4020 (2900000)",
+      "regulator-max-microvolt": "0x2c4020 (2900000)",
+      "qcom,init-voltage": "0x2c4020 (2900000)",
+      "linux,phandle": "0xd8 (216)",
+      "phandle": "0xd8 (216)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa9/regulator-l9",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l9"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2dc6c0 (3000000)",
+      "regulator-max-microvolt": "0x325aa0 (3300000)",
+      "qcom,init-voltage": "0x2dc6c0 (3000000)",
+      "linux,phandle": "0x115 (277)",
+      "phandle": "0x115 (277)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa10/regulator-l10",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l10"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2ab980 (2800000)",
+      "regulator-max-microvolt": "0x2d0370 (2950000)",
+      "qcom,init-voltage": "0x2d0370 (2950000)",
+      "linux,phandle": "0xfc (252)",
+      "phandle": "0xfc (252)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa11/regulator-l11",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l11"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2d0370 (2950000)",
+      "regulator-max-microvolt": "0x2d0370 (2950000)",
+      "qcom,init-voltage": "0x2d0370 (2950000)",
+      "linux,phandle": "0x76 (118)",
+      "phandle": "0x76 (118)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa12/regulator-l12",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l12"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x2d0370 (2950000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0x77 (119)",
+      "phandle": "0x77 (119)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa13/regulator-l13",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l13"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2eebb8 (3075000)",
+      "regulator-max-microvolt": "0x2eebb8 (3075000)",
+      "qcom,init-voltage": "0x2eebb8 (3075000)",
+      "linux,phandle": "0x10b (267)",
+      "phandle": "0x10b (267)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa14/regulator-l14",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l14"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x325aa0 (3300000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0x10f (271)",
+      "phandle": "0x10f (271)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa15/regulator-l15",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l15"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x325aa0 (3300000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa16/regulator-l16",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l16"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x1b7740 (1800000)",
+      "regulator-max-microvolt": "0x1b7740 (1800000)",
+      "qcom,init-voltage": "0x1b7740 (1800000)",
+      "linux,phandle": "0x12a (298)",
+      "phandle": "0x12a (298)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa17/regulator-l17",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l17"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2b7cd0 (2850000)",
+      "regulator-max-microvolt": "0x2b7cd0 (2850000)",
+      "qcom,init-voltage": "0x2b7cd0 (2850000)",
+      "linux,phandle": "0xb6 (182)",
+      "phandle": "0xb6 (182)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa19/regulator-l19",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l19"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x124f80 (1200000)",
+      "regulator-max-microvolt": "0x149970 (1350000)",
+      "qcom,init-voltage": "0x124f80 (1200000)",
+      "linux,phandle": "0x114 (276)",
+      "phandle": "0x114 (276)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa22/regulator-l22",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l22"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x2ab980 (2800000)",
+      "regulator-max-microvolt": "0x2d0370 (2950000)",
+      "qcom,init-voltage": "0x2d0370 (2950000)",
+      "linux,phandle": "0x17a (378)",
+      "phandle": "0x17a (378)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-ldoa23/regulator-l23",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "pm8950_l23"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "okay",
+      "regulator-min-microvolt": "0x124f80 (1200000)",
+      "regulator-max-microvolt": "0x124f80 (1200000)",
+      "qcom,init-voltage": "0x124f80 (1200000)",
+      "linux,phandle": "0x179 (377)",
+      "phandle": "0x179 (377)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,rpm-smd/rpm-regulator-clk0/regulator-clk0",
+    "props": {
+      "compatible": "qcom,rpm-smd-regulator",
+      "regulator-name": [
+        "0x72706d5f",
+        "0x61706300"
+      ],
+      "qcom,set": "0x3 (3)",
+      "status": "disabled"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,smem@86300000/qcom,smd-rpm",
+    "props": {
+      "compatible": "qcom,smd",
+      "qcom,smd-edge": "0xf (15)",
+      "qcom,smd-irq-offset": "0x0 (0)",
+      "qcom,smd-irq-bitmask": "0x1 (1)",
+      "interrupts": [
+        "0x0",
+        "0xa8",
+        "0x1"
+      ],
+      "label": "rpm",
+      "qcom,irq-no-suspend": true,
+      "qcom,not-loadable": true
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,vidc@1d00000/qcom,vidc-iommu-domains",
+    "props": {},
+    "children": [
+      {
+        "name": "qcom,domain-ns",
+        "props": {
+          "qcom,vidc-domain-phandle": "0x11d (285)",
+          "qcom,vidc-partition-buffer-types": [
+            "0x7ff",
+            "0x800"
+          ]
+        }
+      },
+      {
+        "name": "qcom,domain-sec-bs",
+        "props": {
+          "qcom,vidc-domain-phandle": "0x11e (286)",
+          "qcom,vidc-partition-buffer-types": "0x241 (577)"
+        }
+      },
+      {
+        "name": "qcom,domain-sec-px",
+        "props": {
+          "qcom,vidc-domain-phandle": "0x11f (287)",
+          "qcom,vidc-partition-buffer-types": "0x106 (262)"
+        }
+      },
+      {
+        "name": "qcom,domain-sec-np",
+        "props": {
+          "qcom,vidc-domain-phandle": "0x120 (288)",
+          "qcom,vidc-partition-buffer-types": "0x480 (1152)"
+        }
+      }
+    ]
+  },
+  {
+    "path": "/soc/regulator@b018000",
+    "props": {
+      "compatible": "qcom,cpr-regulator",
+      "reg": [
+        "0xb018000",
+        "0x1000",
+        "0xa4000",
+        "0x1000"
+      ],
+      "reg-names": [
+        "rbcpr",
+        "efuse_addr"
+      ],
+      "interrupts": [
+        "0x0",
+        "0xf",
+        "0x0"
+      ],
+      "regulator-name": [
+        "0x61706330",
+        "0x5f636f72",
+        "0x6e657200"
+      ],
+      "regulator-min-microvolt": "0x1 (1)",
+      "regulator-max-microvolt": "0x9 (9)",
+      "qcom,cpr-fuse-corners": "0x3 (3)",
+      "qcom,cpr-voltage-ceiling": [
+        "0xd32e8",
+        "0xeb988",
+        "0x107ac0"
+      ],
+      "qcom,cpr-voltage-floor": [
+        "0xad570",
+        "0xb8538",
+        "0xce4c8"
+      ],
+      "vdd-apc-supply": "phandle 0x16b -> /soc/qcom,spmi@200f000/qcom,pm8950@1/spm-regulator@2000",
+      "vdd-mx-supply": "phandle 0xc8 -> /soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level-ao",
+      "qcom,vdd-mx-vmin-method": "0x5 (5)",
+      "qcom,vdd-mx-vmax": "0x200 (512)",
+      "qcom,vdd-mx-corner-map": [
+        "0x80",
+        "0x80",
+        "0xc0",
+        "0x100",
+        "0x180",
+        "0x180",
+        "0x180",
+        "0x180",
+        "0x180"
+      ],
+      "qcom,cpr-ref-clk": "0x4b00 (19200)",
+      "qcom,cpr-timer-delay": "0x1388 (5000)",
+      "qcom,cpr-timer-cons-up": "0x0 (0)",
+      "qcom,cpr-timer-cons-down": "0x2 (2)",
+      "qcom,cpr-irq-line": "0x0 (0)",
+      "qcom,cpr-step-quotient": "0x10 (16)",
+      "qcom,cpr-up-threshold": "0x2 (2)",
+      "qcom,cpr-down-threshold": "0x4 (4)",
+      "qcom,cpr-idle-clocks": "0xf (15)",
+      "qcom,cpr-gcnt-time": "0x1 (1)",
+      "qcom,vdd-apc-step-up-limit": "0x1 (1)",
+      "qcom,vdd-apc-step-down-limit": "0x1 (1)",
+      "qcom,cpr-apc-volt-step": "0x1388 (5000)",
+      "qcom,cpr-fuse-row": [
+        "0x49",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-target-quot": [
+        "0x30",
+        "0x28",
+        "0x20"
+      ],
+      "qcom,cpr-fuse-target-quot-size": [
+        "0x8",
+        "0x8",
+        "0x8"
+      ],
+      "qcom,cpr-fuse-target-quot-scale": [
+        "0x0",
+        "0xa",
+        "0x0",
+        "0xa",
+        "0x0",
+        "0xa"
+      ],
+      "qcom,cpr-fuse-ro-sel": [
+        "0xb",
+        "0x8",
+        "0x5"
+      ],
+      "qcom,cpr-fuse-init-voltage": [
+        "0x49",
+        "0x1a",
+        "0x6",
+        "0x0",
+        "0x49",
+        "0x14",
+        "0x6",
+        "0x0",
+        "0x49",
+        "0xe",
+        "0x6",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-quot-offset": [
+        "0x4a",
+        "0x15",
+        "0x6",
+        "0x0",
+        "0x4a",
+        "0xf",
+        "0x6",
+        "0x0",
+        "0x4a",
+        "0x8",
+        "0x7",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-quot-offset-scale": [
+        "0xa",
+        "0xa",
+        "0xa"
+      ],
+      "qcom,cpr-fuse-revision": [
+        "0x3b",
+        "0x35",
+        "0x3",
+        "0x0"
+      ],
+      "qcom,speed-bin-fuse-sel": [
+        "0x25",
+        "0x22",
+        "0x3",
+        "0x0"
+      ],
+      "qcom,cpr-init-voltage-ref": [
+        "0xd32e8",
+        "0xeb988",
+        "0x107ac0"
+      ],
+      "qcom,cpr-init-voltage-step": "0x2710 (10000)",
+      "qcom,cpr-corner-map": [
+        "0x1",
+        "0x1",
+        "0x2",
+        "0x2",
+        "0x3",
+        "0x3",
+        "0x3",
+        "0x3",
+        "0x3"
+      ],
+      "qcom,cpr-scaled-init-voltage-as-ceiling": true,
+      "qcom,cpr-voltage-scaling-factor-max": [
+        "0x0",
+        "0x7d0",
+        "0x7d0"
+      ],
+      "qcom,cpr-quot-adjust-scaling-factor-max": [
+        "0x0",
+        "0x578",
+        "0x578"
+      ],
+      "qcom,cpr-corner-frequency-map": [
+        "0x1",
+        "0x17d78400",
+        "0x2",
+        "0x2932e000",
+        "0x3",
+        "0x3010b000",
+        "0x4",
+        "0x3ca75800",
+        "0x5",
+        "0x46f41000",
+        "0x6",
+        "0x4dd1e000",
+        "0x7",
+        "0x5265c000",
+        "0x8",
+        "0x538ab800",
+        "0x9",
+        "0x55d4a800"
+      ],
+      "qcom,cpr-speed-bin-max-corners": [
+        "0x0",
+        "0x0",
+        "0x2",
+        "0x4",
+        "0x9",
+        "0x1",
+        "0x0",
+        "0x2",
+        "0x4",
+        "0x9"
+      ],
+      "qcom,cpr-fuse-version-map": [
+        "0x0",
+        "0xffffffff",
+        "0x1",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0x0",
+        "0xffffffff",
+        "0x2",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0x0",
+        "0xffffffff",
+        "0x3",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff"
+      ],
+      "qcom,cpr-quotient-adjustment": [
+        "0x0",
+        "0x25",
+        "0x96",
+        "0x0",
+        "0x25",
+        "0x96",
+        "0x0",
+        "0x25",
+        "0x96",
+        "0x0",
+        "0x0",
+        "0x0"
+      ],
+      "qcom,cpr-voltage-floor-override": [
+        "0xffffffff",
+        "0xffffffff",
+        "0xad570",
+        "0xad570",
+        "0xb71b0",
+        "0xbbfd0",
+        "0xd1f60",
+        "0xd1f60",
+        "0xdcf28",
+        "0xdcf28",
+        "0xdcf28"
+      ],
+      "qcom,cpr-enable": true,
+      "linux,phandle": "0xcb (203)",
+      "phandle": "0xcb (203)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/regulator@b118000",
+    "props": {
+      "compatible": "qcom,cpr-regulator",
+      "reg": [
+        "0xb118000",
+        "0x1000",
+        "0xa0000",
+        "0x1000"
+      ],
+      "reg-names": [
+        "rbcpr",
+        "efuse_addr"
+      ],
+      "interrupts": [
+        "0x0",
+        "0x13",
+        "0x0"
+      ],
+      "regulator-name": [
+        "0x61706331",
+        "0x5f636f72",
+        "0x6e657200"
+      ],
+      "regulator-min-microvolt": "0x1 (1)",
+      "regulator-max-microvolt": "0x7 (7)",
+      "qcom,cpr-fuse-corners": "0x3 (3)",
+      "qcom,cpr-voltage-ceiling": [
+        "0xd32e8",
+        "0xeb988",
+        "0x107ac0"
+      ],
+      "qcom,cpr-voltage-floor": [
+        "0xac1e8",
+        "0xb3718",
+        "0xccd58"
+      ],
+      "vdd-apc-supply": "phandle 0x16c -> /soc/qcom,spmi@200f000/qcom,pm8004@5/spm-regulator@1700",
+      "vdd-mx-supply": "phandle 0xc8 -> /soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level-ao",
+      "qcom,vdd-mx-vmin-method": "0x5 (5)",
+      "qcom,vdd-mx-vmax": "0x200 (512)",
+      "qcom,vdd-mx-corner-map": [
+        "0x80",
+        "0x80",
+        "0xc0",
+        "0x100",
+        "0x180",
+        "0x180",
+        "0x180"
+      ],
+      "qcom,cpr-ref-clk": "0x4b00 (19200)",
+      "qcom,cpr-timer-delay": "0x1388 (5000)",
+      "qcom,cpr-timer-cons-up": "0x0 (0)",
+      "qcom,cpr-timer-cons-down": "0x2 (2)",
+      "qcom,cpr-irq-line": "0x0 (0)",
+      "qcom,cpr-step-quotient": "0x10 (16)",
+      "qcom,cpr-up-threshold": "0x2 (2)",
+      "qcom,cpr-down-threshold": "0x4 (4)",
+      "qcom,cpr-idle-clocks": "0xf (15)",
+      "qcom,cpr-gcnt-time": "0x1 (1)",
+      "qcom,cpr-clamp-timer-interval": "0x1 (1)",
+      "qcom,vdd-apc-step-up-limit": "0x1 (1)",
+      "qcom,vdd-apc-step-down-limit": "0x1 (1)",
+      "qcom,cpr-apc-volt-step": "0x1388 (5000)",
+      "qcom,cpr-fuse-row": [
+        "0x4a",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-target-quot": [
+        "0x50",
+        "0x48",
+        "0x40"
+      ],
+      "qcom,cpr-fuse-target-quot-size": [
+        "0x8",
+        "0x8",
+        "0x8"
+      ],
+      "qcom,cpr-fuse-target-quot-scale": [
+        "0x0",
+        "0xa",
+        "0x0",
+        "0xa",
+        "0x0",
+        "0xa"
+      ],
+      "qcom,cpr-fuse-ro-sel": [
+        "0x21",
+        "0x1e",
+        "0x1b"
+      ],
+      "qcom,cpr-fuse-init-voltage": [
+        "0x4a",
+        "0x30",
+        "0x6",
+        "0x0",
+        "0x4a",
+        "0x2a",
+        "0x6",
+        "0x0",
+        "0x4a",
+        "0x24",
+        "0x6",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-quot-offset": [
+        "0x4b",
+        "0x25",
+        "0x6",
+        "0x0",
+        "0x4b",
+        "0x1f",
+        "0x6",
+        "0x0",
+        "0x4b",
+        "0x18",
+        "0x7",
+        "0x0"
+      ],
+      "qcom,cpr-fuse-quot-offset-scale": [
+        "0xa",
+        "0xa",
+        "0xa"
+      ],
+      "qcom,cpr-fuse-revision": [
+        "0x3b",
+        "0x35",
+        "0x3",
+        "0x0"
+      ],
+      "qcom,speed-bin-fuse-sel": [
+        "0x25",
+        "0x22",
+        "0x3",
+        "0x0"
+      ],
+      "qcom,cpr-init-voltage-ref": [
+        "0xd32e8",
+        "0xeb988",
+        "0x107ac0"
+      ],
+      "qcom,cpr-init-voltage-step": "0x2710 (10000)",
+      "qcom,cpr-corner-map": [
+        "0x1",
+        "0x1",
+        "0x2",
+        "0x2",
+        "0x3",
+        "0x3",
+        "0x3"
+      ],
+      "qcom,cpr-scaled-init-voltage-as-ceiling": true,
+      "qcom,cpr-voltage-scaling-factor-max": [
+        "0x0",
+        "0x7d0",
+        "0x7d0"
+      ],
+      "qcom,cpr-quot-adjust-scaling-factor-max": [
+        "0x0",
+        "0x578",
+        "0x578"
+      ],
+      "qcom,cpr-corner-frequency-map": [
+        "0x1",
+        "0x17d78400",
+        "0x2",
+        "0x34a49000",
+        "0x3",
+        "0x46f41000",
+        "0x4",
+        "0x5265c000",
+        "0x5",
+        "0x60216000",
+        "0x6",
+        "0x68242800",
+        "0x7",
+        "0x6b931000"
+      ],
+      "qcom,cpr-speed-bin-max-corners": [
+        "0x0",
+        "0x0",
+        "0x2",
+        "0x4",
+        "0x7",
+        "0x1",
+        "0x0",
+        "0x2",
+        "0x4",
+        "0x7"
+      ],
+      "qcom,cpr-fuse-version-map": [
+        "0x0",
+        "0xffffffff",
+        "0x1",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0x0",
+        "0xffffffff",
+        "0x2",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0x0",
+        "0xffffffff",
+        "0x3",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff",
+        "0xffffffff"
+      ],
+      "qcom,cpr-quotient-adjustment": [
+        "0x0",
+        "0xffffffdb",
+        "0x0",
+        "0x0",
+        "0xffffffdb",
+        "0x0",
+        "0x0",
+        "0xffffffdb",
+        "0x0",
+        "0x0",
+        "0x0",
+        "0x0"
+      ],
+      "qcom,cpr-voltage-floor-override": [
+        "0xffffffff",
+        "0xffffffff",
+        "0xac1e8",
+        "0xac1e8",
+        "0xb3718",
+        "0xbac48",
+        "0xd0bd8",
+        "0xdcf28",
+        "0xdcf28"
+      ],
+      "qcom,cpr-enable": true,
+      "linux,phandle": "0xca (202)",
+      "phandle": "0xca (202)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/mem-acc-gfx-regulator",
+    "props": {
+      "compatible": "qcom,mem-acc-regulator",
+      "reg": [
+        "0x1944130",
+        "0x4"
+      ],
+      "reg-names": "acc-sel-l1",
+      "regulator-name": [
+        "mem_acc_gfx_corner"
+      ],
+      "regulator-min-microvolt": "0x1 (1)",
+      "regulator-max-microvolt": "0x9 (9)",
+      "qcom,acc-sel-l1-bit-pos": "0x0 (0)",
+      "qcom,acc-sel-l1-bit-size": "0x2 (2)",
+      "qcom,corner-acc-map": [
+        "0x0",
+        "0x0",
+        "0x0",
+        "0x1",
+        "0x1",
+        "0x1",
+        "0x1",
+        "0x1",
+        "0x1"
+      ],
+      "linux,phandle": "0x16e (366)",
+      "phandle": "0x16e (366)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/regulator@98000",
+    "props": {
+      "compatible": "qcom,cpr2-gfx-regulator",
+      "reg": [
+        "0x98000",
+        "0x1000",
+        "0xa4000",
+        "0x1000"
+      ],
+      "reg-names": [
+        "rbcpr",
+        "efuse_addr"
+      ],
+      "clocks": [
+        "0x2a",
+        "0x20c0af83",
+        "0x2a",
+        "0xf2f28a7c"
+      ],
+      "clock-names": [
+        "core_clk",
+        "iface_clk"
+      ],
+      "interrupts": [
+        "0x0",
+        "0x13a",
+        "0x0"
+      ],
+      "regulator-name": [
+        "gfx_corner"
+      ],
+      "qcom,cpr-corners": "0x9 (9)",
+      "regulator-min-microvolt": "0x1 (1)",
+      "regulator-max-microvolt": "0x9 (9)",
+      "qcom,cpr-voltage-ceiling": [
+        "0xbac48",
+        "0xc8320",
+        "0xd0bd8",
+        "0xdcf28",
+        "0xeb988",
+        "0xf55c8",
+        "0x104028",
+        "0x111700",
+        "0x111700"
+      ],
+      "qcom,cpr-voltage-floor": [
+        "0xb4aa0",
+        "0xb5e28",
+        "0xb71b0",
+        "0xbe6e0",
+        "0xc96a8",
+        "0xce4c8",
+        "0xde2b0",
+        "0xe4458",
+        "0xe57e0"
+      ],
+      "vdd-gfx-supply": "phandle 0x16d -> /soc/qcom,spmi@200f000/qcom,pm8004@5/qpnp-regulator@2000",
+      "vdd-mx-supply": "phandle 0xc8 -> /soc/qcom,rpm-smd/rpm-regulator-smpa6/regulator-s6-level-ao",
+      "qcom,vdd-mx-vmax": "0x200 (512)",
+      "qcom,vdd-mx-corner-map": [
+        "0x80",
+        "0x80",
+        "0x80",
+        "0x80",
+        "0xc0",
+        "0x100",
+        "0x140",
+        "0x180",
+        "0x180"
+      ],
+      "mem-acc-supply": "phandle 0x16e -> /soc/mem-acc-gfx-regulator",
+      "qcom,cpr-ref-clk": "0x4b00 (19200)",
+      "qcom,cpr-timer-delay": "0x1388 (5000)",
+      "qcom,cpr-timer-cons-up": "0x0 (0)",
+      "qcom,cpr-timer-cons-down": "0x2 (2)",
+      "qcom,cpr-irq-line": "0x0 (0)",
+      "qcom,cpr-step-quotient": "0x10 (16)",
+      "qcom,cpr-up-threshold": "0x2 (2)",
+      "qcom,cpr-down-threshold": "0x4 (4)",
+      "qcom,cpr-idle-clocks": "0xf (15)",
+      "qcom,cpr-gcnt-time": "0x1 (1)",
+      "qcom,vdd-gfx-step-up-limit": "0x1 (1)",
+      "qcom,vdd-gfx-step-down-limit": "0x1 (1)",
+      "qcom,cpr-gfx-volt-step": "0x1388 (5000)",
+      "qcom,cpr-init-voltage-ref": [
+        "0xc8320",
+        "0xc8320",
+        "0xdcf28",
+        "0xdcf28",
+        "0xdcf28",
+        "0xf55c8",
+        "0xf55c8",
+        "0x112a88",
+        "0x112a88"
+      ],
+      "qcom,cpr-fuse-init-voltage": [
+        "0x48",
+        "0x32",
+        "0x5",
+        "0x48",
+        "0x32",
+        "0x5",
+        "0x48",
+        "0x2d",
+        "0x5",
+        "0x48",
+        "0x2d",
+        "0x5",
+        "0x48",
+        "0x2d",
+        "0x5",
+        "0x48",
+        "0x28",
+        "0x5",
+        "0x48",
+        "0x28",
+        "0x5",
+        "0x48",
+        "0x23",
+        "0x5",
+        "0x48",
+        "0x23",
+        "0x5"
+      ],
+      "qcom,cpr-init-voltage-step": "0x30d4 (12500)",
+      "qcom,cpr-ro-count": "0x8 (8)",
+      "qcom,cpr-init-voltage-as-ceiling": true,
+      "qcom,cpr-init-voltage-adjustment": [
+        "0xffff2928",
+        "0x0",
+        "0xffff15a0",
+        "0x0",
+        "0xea60",
+        "0x0",
+        "0xea60",
+        "0x0",
+        "0xc350"
+      ],
+      "qcom,cpr-target-quotients": "<72 u32 cells>",
+      "qcom,cpr-enable": true,
+      "linux,phandle": "0xc4 (196)",
+      "phandle": "0xc4 (196)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@184c018",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_venus"
+      ],
+      "reg": [
+        "0x184c018",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "bus_clk",
+        "core_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0xcdf4c8f6",
+        "0x2a",
+        "0xf76a02bb"
+      ],
+      "linux,phandle": "0x11b (283)",
+      "phandle": "0x11b (283)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@184d078",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_mdss"
+      ],
+      "reg": [
+        "0x184d078",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_clk",
+        "bus_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0x22f3521f",
+        "0x2a",
+        "0x668f51de"
+      ],
+      "linux,phandle": "0xab (171)",
+      "phandle": "0xab (171)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@185701c",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_jpeg"
+      ],
+      "reg": [
+        "0x185701c",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_clk",
+        "bus_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0x1ed3f032",
+        "0x2a",
+        "0x3e278896"
+      ],
+      "linux,phandle": "0x173 (371)",
+      "phandle": "0x173 (371)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@1858034",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_vfe"
+      ],
+      "reg": [
+        "0x1858034",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_clk",
+        "bus_clk",
+        "micro_clk",
+        "csi_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0xaaa3cd97",
+        "0x2a",
+        "0x77fe2384",
+        "0x2a",
+        "0xfbbee8cf",
+        "0x2a",
+        "0xcc73453c"
+      ],
+      "linux,phandle": "0x170 (368)",
+      "phandle": "0x170 (368)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@185806c",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_vfe1"
+      ],
+      "reg": [
+        "0x185806c",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_clk",
+        "bus_clk",
+        "micro_clk",
+        "csi_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0xcaf20d99",
+        "0x2a",
+        "0xaf7463b3",
+        "0x2a",
+        "0xfbbee8cf",
+        "0x2a",
+        "0xb1ef6e8b"
+      ],
+      "linux,phandle": "0x171 (369)",
+      "phandle": "0x171 (369)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@1858078",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_cpp"
+      ],
+      "reg": [
+        "0x1858078",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_clk",
+        "bus_clk"
+      ],
+      "clocks": [
+        "0x2a",
+        "0x7118a0de",
+        "0x2a",
+        "0xbbf73861"
+      ],
+      "linux,phandle": "0x174 (372)",
+      "phandle": "0x174 (372)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@185901c",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_oxili_gx"
+      ],
+      "reg": [
+        "0x185901c",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": [
+        "core_root_clk",
+        "gmem_clk"
+      ],
+      "clocks": [
+        "0x2b",
+        "0x917f76ef",
+        "0x2b",
+        "0x5620913a"
+      ],
+      "qcom,enable-root-clk": true,
+      "parent-supply": "phandle 0xc4 -> /soc/regulator@98000",
+      "linux,phandle": "0xa9 (169)",
+      "phandle": "0xa9 (169)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@184c028",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_venus_core0"
+      ],
+      "reg": [
+        "0x184c028",
+        "0x4"
+      ],
+      "status": "okay",
+      "qcom,support-hw-trigger": true,
+      "clock-names": "core0_clk",
+      "clocks": [
+        "0x2a",
+        "0x83a7f549"
+      ],
+      "linux,phandle": "0x11c (284)",
+      "phandle": "0x11c (284)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@184c030",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_venus_core1"
+      ],
+      "reg": [
+        "0x184c030",
+        "0x4"
+      ],
+      "status": "okay",
+      "qcom,support-hw-trigger": true,
+      "clock-names": "core1_clk",
+      "clocks": [
+        "0x2a",
+        "0xa0813de6"
+      ]
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,gdsc@185904c",
+    "props": {
+      "compatible": "qcom,gdsc",
+      "regulator-name": [
+        "gdsc_oxili_cx"
+      ],
+      "reg": [
+        "0x185904c",
+        "0x4"
+      ],
+      "status": "okay",
+      "clock-names": "core_clk",
+      "clocks": [
+        "0x2b",
+        "0x49a51fd9"
+      ],
+      "linux,phandle": "0xa8 (168)",
+      "phandle": "0xa8 (168)"
+    },
+    "children": []
+  },
+  {
+    "path": "/soc/qcom,cam_smmu",
+    "props": {
+      "compatible": "qcom,msm-cam-smmu"
+    },
+    "children": [
+      {
+        "name": "msm_cam_smmu_cb1",
+        "props": {
+          "compatible": "qcom,qsmmu-cam-cb",
+          "iommus": [
+            "0x172",
+            "0x400",
+            "0x172",
+            "0x3400"
+          ],
+          "label": "vfe"
+        }
+      },
+      {
+        "name": "msm_cam_smmu_cb2",
+        "props": {
+          "compatible": "qcom,qsmmu-cam-cb",
+          "label": "vfe_secure",
+          "qcom,secure-context": true
+        }
+      },
+      {
+        "name": "msm_cam_smmu_cb3",
+        "props": {
+          "compatible": "qcom,qsmmu-cam-cb",
+          "iommus": [
+            "0x172",
+            "0x2000"
+          ],
+          "label": "cpp"
+        }
+      },
+      {
+        "name": "msm_cam_smmu_cb4",
+        "props": {
+          "compatible": "qcom,qsmmu-cam-cb",
+          "iommus": [
+            "0x172",
+            "0x1c00"
+          ],
+          "label": "jpeg_enc0"
+        }
+      }
+    ]
+  }
+]
