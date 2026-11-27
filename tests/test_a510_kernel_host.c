@@ -337,23 +337,24 @@ static void test_a510_core_and_pm4(void) {
     assert(hw->regs[A510_CP_PFP_ME_CNTL] == 0u);
     assert(hw->regs[A510_RBBM_SECVID_TRUST_CNTL] == 0u);
 
-    /* Verify CP_ME_INIT packet + A510 workaround word (0x00000001) + WHERE_AM_I */
-    verify_type7_parity(rb_mem[0], A510_CP_ME_INIT, 8u);
-    assert(rb_mem[1] == 0x0000002fu);
-    assert(rb_mem[6] == 0x00000001u); /* A510 token/sync workaround */
-    verify_type7_parity(rb_mem[9], A510_CP_WHERE_AM_I, 2u);
-    assert(ring.wptr == 12u);
+    /* Verify CP_ME_INIT packet verified on physical Kenzo a530_pm4.fw (0x5ff066): count=7, arg0=0x0f */
+    verify_type7_parity(rb_mem[0], A510_CP_ME_INIT, 7u);
+    assert(rb_mem[1] == 0x0000000fu);
+    assert(rb_mem[2] == 0x00000003u);
+    assert(rb_mem[3] == 0x20000000u);
+    assert(ring.wptr == 8u);
 
     /* Verify smoke CP_MEM_WRITE packet */
     uint32_t seq1 = 0;
     assert(a510_ring_submit_smoke_write(&ops, &ring, 0x20000000ull, 0xa510cafeu, &seq1) == A510_CORE_OK);
     assert(seq1 == 1u);
-    verify_type7_parity(rb_mem[12], A510_CP_MEM_WRITE, 3u);
-    assert(rb_mem[13] == 0x20000000u && rb_mem[14] == 0u && rb_mem[15] == 0xa510cafeu);
-    verify_type7_parity(rb_mem[16], A510_CP_WAIT_FOR_IDLE, 0u);
-    verify_type7_parity(rb_mem[17], A510_CP_EVENT_WRITE, 4u);
-    assert(rb_mem[18] == (A510_EVENT_CACHE_FLUSH_TS | (1u << 31)));
-    assert(rb_mem[21] == 1u);
+    verify_type7_parity(rb_mem[8], A510_CP_MEM_WRITE, 3u);
+    assert(rb_mem[9] == 0x20000000u && rb_mem[10] == 0u && rb_mem[11] == 0xa510cafeu);
+    verify_type7_parity(rb_mem[12], A510_CP_WAIT_FOR_IDLE, 0u);
+    verify_type7_parity(rb_mem[13], A510_CP_EVENT_WRITE, 4u);
+    assert(rb_mem[14] == (A510_EVENT_CACHE_FLUSH_TS | (1u << 31)));
+    assert(rb_mem[17] == 1u);
+    assert(ring.wptr == 18u);
 
     /* Verify multi-IB submission & ring wrap-around */
     ring.wptr = A510_RING_DWORDS - 5u;

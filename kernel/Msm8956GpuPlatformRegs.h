@@ -55,17 +55,23 @@
 #define GCC_OXILI_AON_CBCR           0x59044u       /* aon_clk       */
 #define GCC_BIMC_GFX_CBCR            0x59048u       /* mem_iface_clk */
 
-/* APCS Voted SMMU Clocks (GCC_APCS_CLOCK_BRANCH_ENA_VOTE) */
+/* APCS Voted SMMU Clocks (GCC_APCS_CLOCK_BRANCH_ENA_VOTE) — silicon-verified from stock Kenzo boot.img */
 #define GCC_APCS_CLK_BRANCH_ENA_VOTE 0x4500cu
-#define GCC_GFX_TCU_VOTE_BIT         (1u << 2)      /* halt_reg 0x12020 */
-#define GCC_GFX_TBU_VOTE_BIT         (1u << 3)      /* halt_reg 0x12010 */
-#define GCC_GTCU_AHB_VOTE_BIT        (1u << 13)     /* halt_reg 0x12044 */
-#define GCC_GFX_1_TBU_VOTE_BIT       (1u << 19)     /* halt_reg 0x12098 */
+#define GCC_GFX_TCU_VOTE_BIT         (1u << 1)      /* halt_reg 0x12018 */
+#define GCC_GFX_TBU_VOTE_BIT         (1u << 2)      /* halt_reg 0x12020 */
+#define GCC_GFX_1_TBU_VOTE_BIT       (1u << 3)      /* halt_reg 0x12010 */
+#define GCC_GTCU_AHB_VOTE_BIT        (1u << 10)     /* halt_reg 0x12034 */
+#define GCC_APSS_TCU_VOTE_BIT        (1u << 13)     /* halt_reg 0x12044 */
+#define GCC_SMMU_CFG_VOTE_BIT        (1u << 20)     /* halt_reg 0x1209c (REQUIRED iface_clk for 0x01F00000!) */
 
-#define GCC_GFX_TBU_CBCR             0x12010u
-#define GCC_GFX_TCU_CBCR             0x12020u
-#define GCC_GTCU_AHB_CBCR            0x12044u
-#define GCC_GFX_1_TBU_CBCR           0x12098u
+#define GCC_GFX_1_TBU_CBCR           0x12010u
+#define GCC_GFX_TCU_CBCR             0x12018u
+#define GCC_GFX_TBU_CBCR             0x12020u
+#define GCC_GTCU_AHB_CBCR            0x12034u
+#define GCC_APSS_TCU_CBCR            0x12044u
+#define GCC_SMMU_CFG_CBCR            0x1209cu
+#define GCC_OXILI_BCR                0x59014u
+#define MSM8956_GFX_SMMU_SEC_ID      0x12u          /* qcom,iommu-secure-id for TZ_RESTORE_SEC_CFG (0x42000C02) */
 
 #define CBCR_CLK_ENABLE_BIT          (1u << 0)
 #define CBCR_CLK_OFF_BIT             (1u << 31)

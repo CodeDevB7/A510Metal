@@ -8,3 +8,6 @@ __pycache__/
 *.dSYM/
 *.img
 *.bin
+firmware/
+*.fw
+*.fw2
