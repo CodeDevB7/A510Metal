@@ -35,11 +35,13 @@ int a510_knl_open(A510KnlDevice *dev, const A510KnlTransport *transport) {
                                    NULL, 0u, &dev->info, sizeof(dev->info)) != 0) {
         return -4;
     }
-    if ((dev->info.flags & NativeAdrenoDeviceClientIova) == 0u || dev->info.va_size == 0u) {
-        return -5;
+    if ((dev->info.flags & NativeAdrenoDeviceClientIova) != 0u) {
+        if (dev->info.va_size == 0u) {
+            return -5;
+        }
+        dev->va_cursor = dev->info.va_start;
+        dev->va_end = dev->info.va_start + dev->info.va_size;
     }
-    dev->va_cursor = dev->info.va_start;
-    dev->va_end = dev->info.va_start + dev->info.va_size;
     return 0;
 }
 
@@ -53,14 +55,16 @@ int a510_knl_bo_alloc(A510KnlDevice *dev,
     }
     uint64_t aligned_bytes = align_up(bytes, 4096ull);
     uint64_t iova = 0u;
-    if (!alloc_va(dev, aligned_bytes, 1ull << align_log2, &iova)) {
-        return -2;
+    if ((dev->info.flags & NativeAdrenoDeviceClientIova) != 0u) {
+        if (!alloc_va(dev, aligned_bytes, 1ull << align_log2, &iova)) {
+            return -2;
+        }
     }
 
     struct NativeAdrenoAbiBoAlloc alloc_req = {
         .bytes = aligned_bytes,
         .align_log2 = align_log2,
-        .contiguous = 0u,
+        .contiguous = ((dev->info.flags & NativeAdrenoDeviceClientIova) == 0u) ? 1u : 0u,
     };
     struct NativeAdrenoAbiBoAllocReply alloc_rep = {0};
     if (dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodBoAlloc,
@@ -105,8 +109,10 @@ int a510_knl_bo_import_host(A510KnlDevice *dev,
         return -2;
     }
     uint64_t iova = 0u;
-    if (!alloc_va(dev, bytes, 4096ull, &iova)) {
-        return -3;
+    if ((dev->info.flags & NativeAdrenoDeviceClientIova) != 0u) {
+        if (!alloc_va(dev, bytes, 4096ull, &iova)) {
+            return -3;
+        }
     }
 
     struct NativeAdrenoAbiBoImport imp_req = {
@@ -189,25 +195,30 @@ int a510_knl_bo_free(A510KnlDevice *dev, A510KnlBo *bo) {
     return rc;
 }
 
-int a510_knl_submit_ib(A510KnlDevice *dev,
-                       uint64_t queue,
-                       const A510KnlBo *ib_bo,
-                       uint64_t offset_bytes,
-                       uint64_t size_bytes,
-                       uint64_t *out_fence) {
-    if (!dev || !ib_bo || ib_bo->handle == 0u || size_bytes == 0u ||
-        (offset_bytes & 3u) != 0u || (size_bytes & 3u) != 0u ||
-        offset_bytes > ib_bo->bytes || size_bytes > ib_bo->bytes - offset_bytes) {
+int a510_knl_submit_ibs(A510KnlDevice *dev,
+                        uint64_t queue,
+                        const A510KnlIbSlice *slices,
+                        size_t slice_count,
+                        uint64_t *out_fence) {
+    if (!dev || !slices || slice_count == 0u || slice_count > NativeAdrenoAbiMaxBuffers) {
         return -1;
     }
     struct NativeAdrenoAbiSubmit req;
     memset(&req, 0, sizeof(req));
-    req.buffer_count = 1u;
+    req.buffer_count = (uint32_t)slice_count;
     req.queue = queue;
-    req.buffers[0].handle = ib_bo->handle;
-    req.buffers[0].iova = ib_bo->iova + offset_bytes;
-    req.buffers[0].bytes = size_bytes;
-
+    for (size_t i = 0u; i < slice_count; ++i) {
+        const A510KnlBo *bo = slices[i].bo;
+        if (!bo || bo->handle == 0u || slices[i].size_bytes == 0u ||
+            (slices[i].offset_bytes & 3u) != 0u || (slices[i].size_bytes & 3u) != 0u ||
+            slices[i].offset_bytes > bo->bytes ||
+            slices[i].size_bytes > bo->bytes - slices[i].offset_bytes) {
+            return -1;
+        }
+        req.buffers[i].handle = bo->handle;
+        req.buffers[i].iova = bo->iova + slices[i].offset_bytes;
+        req.buffers[i].bytes = slices[i].size_bytes;
+    }
     struct NativeAdrenoAbiSubmitReply rep = {0};
     if (dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodSubmit,
                                    &req, sizeof(req), &rep, sizeof(rep)) != 0) {
@@ -217,6 +228,16 @@ int a510_knl_submit_ib(A510KnlDevice *dev,
         *out_fence = rep.fence;
     }
     return 0;
+}
+
+int a510_knl_submit_ib(A510KnlDevice *dev,
+                       uint64_t queue,
+                       const A510KnlBo *ib_bo,
+                       uint64_t offset_bytes,
+                       uint64_t size_bytes,
+                       uint64_t *out_fence) {
+    A510KnlIbSlice s = {ib_bo, offset_bytes, size_bytes};
+    return a510_knl_submit_ibs(dev, queue, &s, 1u, out_fence);
 }
 
 int a510_knl_wait_fence(A510KnlDevice *dev, uint64_t fence, uint64_t timeout_ns) {

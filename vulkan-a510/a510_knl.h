@@ -56,6 +56,17 @@ int a510_knl_bo_import_host(A510KnlDevice *dev,
                             A510KnlBo *out_bo);
 int a510_knl_bo_cpu_map(A510KnlDevice *dev, A510KnlBo *bo);
 int a510_knl_bo_free(A510KnlDevice *dev, A510KnlBo *bo);
+typedef struct {
+    const A510KnlBo *bo;
+    uint64_t offset_bytes;
+    uint64_t size_bytes;
+} A510KnlIbSlice;
+
+int a510_knl_submit_ibs(A510KnlDevice *dev,
+                        uint64_t queue,
+                        const A510KnlIbSlice *slices,
+                        size_t slice_count,
+                        uint64_t *out_fence);
 int a510_knl_submit_ib(A510KnlDevice *dev,
                        uint64_t queue,
                        const A510KnlBo *ib_bo,
