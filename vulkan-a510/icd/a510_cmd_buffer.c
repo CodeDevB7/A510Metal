@@ -321,9 +321,9 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_pkt4(&cmd->ib, A510_REG_SP_MODE_CNTL, 1u);
       a510_ib_push(&cmd->ib, 0x0000001eu);
       a510_ib_pkt4(&cmd->ib, A510_REG_SP_DBG_ECO_CNTL, 1u);
-      a510_ib_push(&cmd->ib, 0x40000800u);
+      a510_ib_push(&cmd->ib, 0x42000800u); /* preserve A510 bit 25 erratum */
       a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_MODE_CNTL, 1u);
-      a510_ib_push(&cmd->ib, 0x00000544u);
+      a510_ib_push(&cmd->ib, 0x000004c4u); /* A510 HBB=14 ((14-13)<<7) */
       a510_ib_pkt4(&cmd->ib, A510_REG_HLSQ_TIMEOUT_THRESHOLD_0, 2u);
       a510_ib_push(&cmd->ib, 0x00000080u);
       a510_ib_push(&cmd->ib, 0x00000000u);
@@ -362,12 +362,18 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       };
       (void)a510_emit_compute_program(&cmd->ib, &pdesc);
 
-      /* Preload shader instructions into SP instruction cache (fd5_emit_shader). */
-      if (v->instrlen > 0u && v->instrlen <= 32u) {
-         a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
-         a510_ib_push(&cmd->ib, A510_LS4_0(0u, A510_SS4_INDIRECT, A510_SB4_CS_SHADER, v->instrlen));
-         a510_ib_push(&cmd->ib, ((uint32_t)(pipe->shader_bo.iova & 0xFFFFFFFFull)) | A510_ST4_SHADER);
-         a510_ib_push(&cmd->ib, (uint32_t)(pipe->shader_bo.iova >> 32));
+      /* Preload shader instructions into SP instruction cache (fd5_emit_shader SS4_DIRECT). */
+      if (v->instrlen > 0u && v->instrlen <= 32u && v->bin) {
+         uint32_t units = v->instrlen;
+         uint32_t sz = units * 32u; /* 16 64-bit instructions = 32 dwords per unit */
+         a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + sz);
+         a510_ib_push(&cmd->ib, A510_LS4_0(0u, A510_SS4_DIRECT, A510_SB4_CS_SHADER, units));
+         a510_ib_push(&cmd->ib, A510_ST4_SHADER);
+         a510_ib_push(&cmd->ib, 0u);
+         const uint32_t *bin_words = (const uint32_t *)v->bin;
+         uint32_t avail = v->info.size / 4u;
+         for (uint32_t w = 0u; w < sz; ++w)
+            a510_ib_push(&cmd->ib, (w < avail) ? bin_words[w] : 0u);
       }
 
       /* Emit ir3 immediate constants (v->imm_state.values at max_const_offset_vec4). */
@@ -404,6 +410,9 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_emit_cs_load_state_const(&cmd->ib, off, (const uint32_t *)&dp,
                                     MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
    }
+
+   a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_CS_TEX_COUNT, 1u);
+   a510_ib_push(&cmd->ib, 0u);
 
    /* Upload SSBO descriptors (fd5_emit.c emit_ssbos: SB4_CS_SSBO ST4_CONSTANTS + ST4_UBO). */
    struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
@@ -442,9 +451,6 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] >> 32));
       }
    }
-
-   a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_CS_TEX_COUNT, 1u);
-   a510_ib_push(&cmd->ib, 0u);
 }
 
 VKAPI_ATTR void VKAPI_CALL
