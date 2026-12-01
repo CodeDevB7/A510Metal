@@ -177,33 +177,28 @@ a510_CreateComputePipelines(VkDevice _device,
 
       struct ir3_shader_key key = { 0 };
       pipe->variant = ir3_shader_create_variant(pipe->shader, &key, false);
-      if (!pipe->variant) {
+      if (!pipe->variant || !pipe->variant->bin || pipe->variant->info.size == 0u) {
+         if (pipe->variant)
+            ralloc_free(pipe->variant);
          ir3_shader_destroy(pipe->shader);
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
       }
 
-      void *bin = ir3_shader_assemble(pipe->variant);
+      /* ir3_shader_create_variant() already runs assemble_variant() and frees v->ir;
+       * the assembled Adreno 510 binary lives directly in pipe->variant->bin. */
       uint32_t bin_bytes = pipe->variant->info.size;
-      if (!bin || bin_bytes == 0u) {
-         free(bin);
-         ir3_shader_destroy(pipe->shader);
-         vk_object_free(&dev->vk, pAllocator, pipe);
-         return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
-      }
-
       uint64_t bo_bytes = align64(bin_bytes, 4096ull);
       if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, &pipe->shader_bo) != 0 ||
           a510_knl_bo_cpu_map(&dev->knl, &pipe->shader_bo) != 0) {
-         free(bin);
          (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+         ralloc_free(pipe->variant);
          ir3_shader_destroy(pipe->shader);
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       }
-      memcpy(pipe->shader_bo.cpu_ptr, bin, bin_bytes);
+      memcpy(pipe->shader_bo.cpu_ptr, pipe->variant->bin, bin_bytes);
       __sync_synchronize();
-      free(bin);
 
       pPipelines[i] = a510_pipeline_to_handle(pipe);
    }
@@ -222,6 +217,8 @@ a510_DestroyPipeline(VkDevice _device, VkPipeline _pipeline, const VkAllocationC
       (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
    if (pipe->shader_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+   if (pipe->variant)
+      ralloc_free(pipe->variant);
    if (pipe->shader)
       ir3_shader_destroy(pipe->shader);
    vk_object_free(&dev->vk, pAllocator, pipe);
