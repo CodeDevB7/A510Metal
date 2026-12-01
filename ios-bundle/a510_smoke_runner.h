@@ -227,7 +227,9 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     smci.codeSize = sizeof(kSpv_smoke_fill_comp);
     smci.pCode = kSpv_smoke_fill_comp;
     VkShaderModule mod = VK_NULL_HANDLE;
-    if (p_vkCreateShaderModule(dev, &smci, NULL, &mod) == VK_SUCCESS) {
+    if (p_vkCreateShaderModule && p_vkCreateComputePipelines &&
+        p_vkCreateShaderModule(dev, &smci, NULL, &mod) == VK_SUCCESS) {
+        a510_mark(&mc, 0x610au);
         VkDescriptorSetLayoutBinding bind = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
         VkDescriptorSetLayoutCreateInfo dslci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dslci.bindingCount = 1;
@@ -243,6 +245,7 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
         plci.pPushConstantRanges = &pcr;
         VkPipelineLayout pl = VK_NULL_HANDLE;
         p_vkCreatePipelineLayout(dev, &plci, NULL, &pl);
+        a510_mark(&mc, 0x610bu);
 
         VkComputePipelineCreateInfo cpipe_ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
         cpipe_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -294,6 +297,7 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
             comp_good = 0;
             for (uint32_t i = 0; i < 1024; ++i) comp_good += (words[i] == i * 3u + 0x1000u);
             if (comp_good == 1024) a510_mark(&mc, 0x6104u);
+            else a510_mark(&mc, (uint16_t)(0x6180u | (((uint32_t)comp_good >> 4) & 0x7fu)));
 
             p_vkDestroyDescriptorPool(dev, dpool, NULL);
             p_vkDestroyPipeline(dev, pipe, NULL);

@@ -117,14 +117,24 @@ a510_CreateComputePipelines(VkDevice _device,
       pipe->local_size[1] = MAX2(nir->info.workgroup_size[1], 1u);
       pipe->local_size[2] = MAX2(nir->info.workgroup_size[2], 1u);
 
+      /* Match Turnip/Freedreno bindful counts and standard NIR variable lowering. */
+      nir->info.num_ubos = pl ? pl->num_ubos : 0u;
+      nir->info.num_ssbos = pl ? pl->num_ssbos : 0u;
+
+      NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+      NIR_PASS(_, nir, nir_split_var_copies);
+      NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+
       NIR_PASS(_, nir, nir_lower_system_values);
       nir_lower_compute_system_values_options csv_opts = { 0 };
       NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_opts);
 
+      /* CRITICAL: push constants use nir_address_format_32bit_offset in
+       * nir_lower_explicit_io (matching tu_shader.cc), NEVER logical! */
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
+               nir_address_format_32bit_offset);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo,
                nir_address_format_32bit_index_offset);
-      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
-               nir_address_format_logical);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
                nir_address_format_32bit_offset);
 
@@ -140,12 +150,18 @@ a510_CreateComputePipelines(VkDevice _device,
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_vulkan_intrinsics_cb,
                nir_metadata_control_flow, &lctx);
 
+      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+
+      struct ir3_shader_nir_options nir_opts = { 0 };
+      ir3_finalize_nir(dev->compiler, &nir_opts, nir);
+
       struct ir3_shader_options sopts = {
          .api_wavesize = IR3_SINGLE_OR_DOUBLE,
          .real_wavesize = IR3_SINGLE_OR_DOUBLE,
          .push_consts_type = push_vec4s ? IR3_PUSH_CONSTS_PER_STAGE : IR3_PUSH_CONSTS_NONE,
-         .push_consts_base = pipe->push_const_base_vec4,
+         .push_consts_base = pipe->push_const_base_vec4 * 4u,
          .push_consts_dwords = push_dwords,
+         .nir_options = nir_opts,
       };
       if (push_vec4s > 0u) {
          sopts.const_allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 = 0u;

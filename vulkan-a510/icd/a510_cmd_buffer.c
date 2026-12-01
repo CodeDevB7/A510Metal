@@ -6,8 +6,20 @@
 #include "vk_alloc.h"
 
 /* Verified bit-for-bit against Mesa src/freedreno/registers/adreno/{a5xx,adreno_pm4}.xml */
+#define A510_REG_RB_CCU_CNTL                0x0cc7u
+#define A510_REG_HLSQ_TIMEOUT_THRESHOLD_0   0x0e00u
+#define A510_REG_HLSQ_MODE_CNTL             0x0e06u
 #define A510_REG_UCHE_CACHE_INVALIDATE_MIN  0x0e91u
+#define A510_REG_SP_DBG_ECO_CNTL            0x0ec0u
+#define A510_REG_SP_MODE_CNTL               0x0ec2u
+#define A510_REG_TPL1_MODE_CNTL             0x0f02u
+#define A510_REG_RB_CNTL                    0xe140u
+#define A510_REG_PC_POWER_CNTL              0xe3b0u
+#define A510_REG_VFD_POWER_CNTL             0xe4f0u
+#define A510_REG_SP_CS_PVT_MEM_PARAM        0xe5f5u
 #define A510_REG_TPL1_CS_TEX_COUNT          0xe751u
+#define A510_CP_SKIP_IB2_ENABLE_GLOBAL      0x1du
+#define A510_CP_SET_RENDER_MODE             0x6cu
 #define A510_CP_MEM_TO_MEM                  0x73u
 
 #define A510_SS4_DIRECT                     0u
@@ -272,13 +284,49 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
    const struct ir3_info *info = &v->info;
 
    if (cmd->compute_prog_dirty) {
+      /* fd5_emit_restore + fd5_emit_sysmem_prep preamble for clean compute execution */
+      a510_ib_pkt7(&cmd->ib, A510_CP_SET_RENDER_MODE, 5u);
+      a510_ib_push(&cmd->ib, 1u); /* BYPASS */
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+
+      a510_ib_pkt7(&cmd->ib, A510_CP_SKIP_IB2_ENABLE_GLOBAL, 1u);
+      a510_ib_push(&cmd->ib, 0u);
+
+      a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+      uint32_t sp_cores = cmd->device->pdev->dev_info.num_sp_cores;
+      uint32_t pwr_cntl = sp_cores > 0u ? (sp_cores - 1u) : 1u;
+      a510_ib_pkt4(&cmd->ib, A510_REG_PC_POWER_CNTL, 1u);
+      a510_ib_push(&cmd->ib, pwr_cntl);
+      a510_ib_pkt4(&cmd->ib, A510_REG_VFD_POWER_CNTL, 1u);
+      a510_ib_push(&cmd->ib, pwr_cntl);
+      a510_ib_pkt4(&cmd->ib, A510_REG_RB_CCU_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0x10000000u);
+      a510_ib_pkt4(&cmd->ib, A510_REG_RB_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 1u << 17); /* BYPASS */
+      a510_ib_pkt4(&cmd->ib, A510_REG_SP_MODE_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0x0000001eu);
+      a510_ib_pkt4(&cmd->ib, A510_REG_SP_DBG_ECO_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0x40000800u);
+      a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_MODE_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0x00000544u);
+      a510_ib_pkt4(&cmd->ib, A510_REG_HLSQ_TIMEOUT_THRESHOLD_0, 2u);
+      a510_ib_push(&cmd->ib, 0x00000080u);
+      a510_ib_push(&cmd->ib, 0x00000000u);
+      a510_ib_pkt4(&cmd->ib, A510_REG_HLSQ_MODE_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0x00000001u);
+
       uint8_t local_id = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
       uint8_t wgid = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+      uint32_t min_const_vec4 = align(pipe->push_const_dwords, 16u) / 4u;
+      uint32_t constlen_vec4 = align(MAX2(v->constlen, MAX2(min_const_vec4, 4u)), 4u);
 
       A510ComputeProgramDesc pdesc = {
          .shader_iova = pipe->shader_bo.iova,
          .instrlen_blocks = v->instrlen,
-         .constlen_vec4 = align(v->constlen, 4u),
+         .constlen_vec4 = constlen_vec4,
          .max_full_reg = (info->max_reg < 0) ? 0xffu : (uint32_t)info->max_reg,
          .max_half_reg = (info->max_half_reg < 0) ? 0xffu : (uint32_t)info->max_half_reg,
          .branchstack = ir3_shader_branchstack_hw(v),
@@ -288,6 +336,13 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          .has_ssbo = v->has_ssbo || (pipe->layout && pipe->layout->num_ssbos > 0u),
       };
       (void)a510_emit_compute_program(&cmd->ib, &pdesc);
+
+      /* Zero SP_CS_PVT_MEM_* (fd5_emit_shader_obj) when shader uses no private spill memory. */
+      a510_ib_pkt4(&cmd->ib, A510_REG_SP_CS_PVT_MEM_PARAM, 4u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
 
       /* Preload shader instructions into SP instruction cache (fd5_emit_shader). */
       if (v->instrlen > 0u && v->instrlen <= 32u) {

@@ -10,7 +10,7 @@ on:
 
 jobs:
   build-ios17:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
