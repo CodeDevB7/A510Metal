@@ -146,7 +146,7 @@ jobs:
             -std=c++17 -fobjc-arc -bundle \
             -I "$MESA/include" -I "$STAGE" -I ios-bundle \
             -x objective-c++ ios-bundle/NativeAdrenoMetalPlugin.mm \
-            -lobjc -framework Foundation -o "$BUNDLE/NativeAdrenoMetal"
+            -lobjc -framework Foundation -framework Metal -o "$BUNDLE/NativeAdrenoMetal"
           strip -x "$BUNDLE/NativeAdrenoMetal"
 
           cp "$LIB" "$BUNDLE/libvulkan_freedreno.dylib"
