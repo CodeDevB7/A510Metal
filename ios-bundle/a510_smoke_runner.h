@@ -252,44 +252,138 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     p_vkUpdateDescriptorSets(dev, 1, &wds, 0, NULL);
 
     if (p_vkCreateShaderModule && p_vkCreateComputePipelines) {
-        /* 2A: smoke_const.comp */
+        uint32_t pass_mask = 0u;
+        int id_good = 0;
+        uint32_t pc_w0 = 0xDEADBEEFu, pc_w1 = 0xDEADBEEFu;
+
+        /* ---- Test 2A: smoke_const.comp (data[0] = 0x12345678u) ---- */
         words[0] = 0xDEADBEEFu;
-        VkShaderModuleCreateInfo cmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-        cmci.codeSize = sizeof(kSpv_smoke_const_comp);
-        cmci.pCode = kSpv_smoke_const_comp;
-        VkShaderModule cmod = VK_NULL_HANDLE;
-        if (p_vkCreateShaderModule(dev, &cmci, NULL, &cmod) == VK_SUCCESS) {
-            VkPipelineLayoutCreateInfo cplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-            cplci.setLayoutCount = 1;
-            cplci.pSetLayouts = &dsl;
-            VkPipelineLayout cpl = VK_NULL_HANDLE;
-            p_vkCreatePipelineLayout(dev, &cplci, NULL, &cpl);
-            VkComputePipelineCreateInfo cci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-            cci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            cci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            cci.stage.module = cmod;
-            cci.stage.pName = "main";
-            cci.layout = cpl;
-            VkPipeline cpipe = VK_NULL_HANDLE;
-            if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cci, NULL, &cpipe) == VK_SUCCESS) {
-                p_vkResetCommandBuffer(cmd, 0);
-                p_vkBeginCommandBuffer(cmd, &cbi);
-                p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cpipe);
-                p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cpl, 0, 1, &dset, 0, NULL);
-                p_vkCmdDispatch(cmd, 1, 1, 1);
-                p_vkEndCommandBuffer(cmd);
-                p_vkCreateFence(dev, &fci, NULL, &fence);
-                p_vkQueueSubmit(queue, 1, &si, fence);
-                p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
-                p_vkDestroyFence(dev, fence, NULL);
-                w_const = words[0];
-                p_vkDestroyPipeline(dev, cpipe, NULL);
+        {
+            VkShaderModuleCreateInfo cmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            cmci.codeSize = sizeof(kSpv_smoke_const_comp);
+            cmci.pCode = kSpv_smoke_const_comp;
+            VkShaderModule cmod = VK_NULL_HANDLE;
+            if (p_vkCreateShaderModule(dev, &cmci, NULL, &cmod) == VK_SUCCESS) {
+                VkPipelineLayoutCreateInfo cplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                cplci.setLayoutCount = 1;
+                cplci.pSetLayouts = &dsl;
+                VkPipelineLayout cpl = VK_NULL_HANDLE;
+                p_vkCreatePipelineLayout(dev, &cplci, NULL, &cpl);
+                VkComputePipelineCreateInfo cci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                cci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                cci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                cci.stage.module = cmod;
+                cci.stage.pName = "main";
+                cci.layout = cpl;
+                VkPipeline cpipe = VK_NULL_HANDLE;
+                if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cci, NULL, &cpipe) == VK_SUCCESS) {
+                    p_vkResetCommandBuffer(cmd, 0);
+                    p_vkBeginCommandBuffer(cmd, &cbi);
+                    p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cpipe);
+                    p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cpl, 0, 1, &dset, 0, NULL);
+                    p_vkCmdDispatch(cmd, 1, 1, 1);
+                    p_vkEndCommandBuffer(cmd);
+                    p_vkCreateFence(dev, &fci, NULL, &fence);
+                    p_vkQueueSubmit(queue, 1, &si, fence);
+                    p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                    p_vkDestroyFence(dev, fence, NULL);
+                    w_const = words[0];
+                    if (w_const == 0x12345678u) pass_mask |= 1u;
+                    p_vkDestroyPipeline(dev, cpipe, NULL);
+                }
+                p_vkDestroyPipelineLayout(dev, cpl, NULL);
+                p_vkDestroyShaderModule(dev, cmod, NULL);
             }
-            p_vkDestroyPipelineLayout(dev, cpl, NULL);
-            p_vkDestroyShaderModule(dev, cmod, NULL);
         }
 
-        /* ---- Test 2B: Real SPIR-V -> ir3 gen5 Compute Shader with Push Constants + WorkGroupID! ---- */
+        /* ---- Test 2B: smoke_id.comp (GlobalInvocationID only, hardcoded *3 + 0x1000) ---- */
+        for (uint32_t i = 0; i < 1024; ++i) words[i] = 0xDEADBEEFu;
+        {
+            VkShaderModuleCreateInfo imci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            imci.codeSize = sizeof(kSpv_smoke_id_comp);
+            imci.pCode = kSpv_smoke_id_comp;
+            VkShaderModule imod = VK_NULL_HANDLE;
+            if (p_vkCreateShaderModule(dev, &imci, NULL, &imod) == VK_SUCCESS) {
+                VkPipelineLayoutCreateInfo iplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                iplci.setLayoutCount = 1;
+                iplci.pSetLayouts = &dsl;
+                VkPipelineLayout ipl = VK_NULL_HANDLE;
+                p_vkCreatePipelineLayout(dev, &iplci, NULL, &ipl);
+                VkComputePipelineCreateInfo ici = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                ici.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                ici.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                ici.stage.module = imod;
+                ici.stage.pName = "main";
+                ici.layout = ipl;
+                VkPipeline ipipe = VK_NULL_HANDLE;
+                if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ici, NULL, &ipipe) == VK_SUCCESS) {
+                    p_vkResetCommandBuffer(cmd, 0);
+                    p_vkBeginCommandBuffer(cmd, &cbi);
+                    p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ipipe);
+                    p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ipl, 0, 1, &dset, 0, NULL);
+                    p_vkCmdDispatch(cmd, 16, 1, 1);
+                    p_vkEndCommandBuffer(cmd);
+                    p_vkCreateFence(dev, &fci, NULL, &fence);
+                    p_vkQueueSubmit(queue, 1, &si, fence);
+                    p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                    p_vkDestroyFence(dev, fence, NULL);
+                    for (uint32_t i = 0; i < 1024; ++i) id_good += (words[i] == i * 3u + 0x1000u);
+                    if (id_good == 1024) pass_mask |= 2u;
+                    p_vkDestroyPipeline(dev, ipipe, NULL);
+                }
+                p_vkDestroyPipelineLayout(dev, ipl, NULL);
+                p_vkDestroyShaderModule(dev, imod, NULL);
+            }
+        }
+
+        /* ---- Test 2C: smoke_pc.comp (Push constants only: data[0]=3, data[1]=0x1000) ---- */
+        words[0] = 0xDEADBEEFu;
+        words[1] = 0xDEADBEEFu;
+        {
+            VkShaderModuleCreateInfo pmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            pmci.codeSize = sizeof(kSpv_smoke_pc_comp);
+            pmci.pCode = kSpv_smoke_pc_comp;
+            VkShaderModule pmod = VK_NULL_HANDLE;
+            if (p_vkCreateShaderModule(dev, &pmci, NULL, &pmod) == VK_SUCCESS) {
+                VkPushConstantRange ppcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
+                VkPipelineLayoutCreateInfo pplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                pplci.setLayoutCount = 1;
+                pplci.pSetLayouts = &dsl;
+                pplci.pushConstantRangeCount = 1;
+                pplci.pPushConstantRanges = &ppcr;
+                VkPipelineLayout ppl = VK_NULL_HANDLE;
+                p_vkCreatePipelineLayout(dev, &pplci, NULL, &ppl);
+                VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                pci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                pci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                pci.stage.module = pmod;
+                pci.stage.pName = "main";
+                pci.layout = ppl;
+                VkPipeline ppipe = VK_NULL_HANDLE;
+                if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pci, NULL, &ppipe) == VK_SUCCESS) {
+                    p_vkResetCommandBuffer(cmd, 0);
+                    p_vkBeginCommandBuffer(cmd, &cbi);
+                    p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ppipe);
+                    p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ppl, 0, 1, &dset, 0, NULL);
+                    uint32_t pc[2] = { 3u, 0x1000u };
+                    p_vkCmdPushConstants(cmd, ppl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+                    p_vkCmdDispatch(cmd, 1, 1, 1);
+                    p_vkEndCommandBuffer(cmd);
+                    p_vkCreateFence(dev, &fci, NULL, &fence);
+                    p_vkQueueSubmit(queue, 1, &si, fence);
+                    p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                    p_vkDestroyFence(dev, fence, NULL);
+                    pc_w0 = words[0];
+                    pc_w1 = words[1];
+                    if (pc_w0 == 3u && pc_w1 == 0x1000u) pass_mask |= 4u;
+                    p_vkDestroyPipeline(dev, ppipe, NULL);
+                }
+                p_vkDestroyPipelineLayout(dev, ppl, NULL);
+                p_vkDestroyShaderModule(dev, pmod, NULL);
+            }
+        }
+
+        /* ---- Test 2D: Full smoke_fill.comp (Push Constants + WorkGroupID + LocalID!) ---- */
         for (uint32_t i = 0; i < 1024; ++i) words[i] = 0xDEADBEEFu;
         VkShaderModuleCreateInfo smci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
         smci.codeSize = sizeof(kSpv_smoke_fill_comp);
@@ -334,21 +428,25 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
 
                 comp_good = 0;
                 for (uint32_t i = 0; i < 1024; ++i) comp_good += (words[i] == i * 3u + 0x1000u);
-                if (comp_good == 1024) {
+                if (comp_good == 1024) pass_mask |= 8u;
+                if (pass_mask == 0xFu) {
                     a510_mark(&mc, 0x6104u);
-                } else if (w_const == 0x12345678u) {
-                    /* Test 2A PASSED! Encode low 12 bits of Test 2B words[0] in 0x7xxx */
-                    a510_mark(&mc, (uint16_t)(0x7000u | (words[0] & 0x0FFFu)));
-                } else if (w_const == 0xDEADBEEFu) {
-                    a510_mark(&mc, 0x7EEEu);
                 } else {
-                    a510_mark(&mc, (uint16_t)(0x7F00u | (w_const & 0xFFu)));
+                    /* y8MXX: M = pass bitmask (1=const, 2=id, 4=pc, 8=fill), XX = diag byte */
+                    uint8_t diag = !(pass_mask & 2u) ? (uint8_t)(id_good >> 2)
+                                 : !(pass_mask & 4u) ? (uint8_t)(pc_w0 & 0xFFu)
+                                 : (uint8_t)(comp_good >> 2);
+                    a510_mark(&mc, (uint16_t)(0x8000u | ((pass_mask & 0xFu) << 8) | diag));
                 }
                 p_vkDestroyPipeline(dev, pipe, NULL);
             }
             p_vkDestroyPipelineLayout(dev, pl, NULL);
             p_vkDestroyShaderModule(dev, mod, NULL);
         }
+        char report2[64];
+        snprintf(report2, sizeof(report2), "m=%x id=%d pc=%x,%x f=%d",
+                 pass_mask, id_good, pc_w0, pc_w1, comp_good);
+        a510_report_text(&mc, report2);
     }
     p_vkDestroyDescriptorPool(dev, dpool, NULL);
     p_vkDestroyDescriptorSetLayout(dev, dsl, NULL);

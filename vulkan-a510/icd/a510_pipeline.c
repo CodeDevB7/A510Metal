@@ -138,8 +138,13 @@ a510_CreateComputePipelines(VkDevice _device,
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
                nir_address_format_32bit_offset);
 
-      uint32_t push_dwords = pl ? align(pl->push_const_size, 16u) / 4u : 0u;
-      uint32_t push_vec4s = push_dwords / 4u;
+      uint32_t upload_unit = dev->compiler->const_upload_unit; /* 4 vec4s = 16 dwords on A510 */
+      uint32_t push_vec4s = (pl && pl->push_const_size > 0u)
+         ? align(DIV_ROUND_UP(pl->push_const_size, 16u), upload_unit)
+         : 0u;
+      if (push_vec4s > A510_MAX_PUSH_CONST_BYTES / 16u)
+         push_vec4s = A510_MAX_PUSH_CONST_BYTES / 16u;
+      uint32_t push_dwords = push_vec4s * 4u;
       pipe->push_const_base_vec4 = 0u;
       pipe->push_const_dwords = push_dwords;
 

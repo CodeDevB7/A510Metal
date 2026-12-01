@@ -138,21 +138,23 @@ jobs:
           BUNDLE="$STAGE/NativeAdrenoMetal.bundle"
           mkdir -p "$BUNDLE"
 
-          # 1. Compile smoke_const.comp & smoke_fill.comp to SPIR-V C header
-          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_const.comp -o "$STAGE/smoke_const.spv"
-          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_fill.comp -o "$STAGE/smoke_fill.spv"
-          python3 - "$STAGE/smoke_const.spv" "$STAGE/smoke_fill.spv" "$STAGE/A510SmokeShaders.h" << 'PY'
+          # 1. Compile smoke_{const,id,pc,fill}.comp to SPIR-V C header
+          for s in smoke_const smoke_id smoke_pc smoke_fill; do
+            glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$STAGE/${s}.spv"
+          done
+          python3 - "$STAGE" "$STAGE/A510SmokeShaders.h" << 'PY'
           import struct, sys
           from pathlib import Path
+          stage = Path(sys.argv[1])
           lines = ['#pragma once', '#include <stdint.h>']
-          for name, spv in [('kSpv_smoke_const_comp', sys.argv[1]), ('kSpv_smoke_fill_comp', sys.argv[2])]:
-              data = Path(spv).read_bytes()
+          for s in ['smoke_const', 'smoke_id', 'smoke_pc', 'smoke_fill']:
+              data = (stage / f'{s}.spv').read_bytes()
               words = struct.unpack(f'<{len(data)//4}I', data)
-              lines.append(f'static const uint32_t {name}[] = {{')
+              lines.append(f'static const uint32_t kSpv_{s}_comp[] = {{')
               for i in range(0, len(words), 8):
                   lines.append('    ' + ', '.join(f'0x{w:08x}u' for w in words[i:i+8]) + ',')
               lines.append('};')
-          Path(sys.argv[3]).write_text('\n'.join(lines) + '\n')
+          Path(sys.argv[2]).write_text('\n'.join(lines) + '\n')
           PY
 
           # 2. Build NativeAdrenoMetal.bundle executable + copy libvulkan_a510.dylib as libvulkan_freedreno.dylib

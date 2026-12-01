@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) buffer OutBuf {
+    uint data[];
+};
+layout(push_constant) uniform Push {
+    uint mul_val;
+    uint add_val;
+} pc;
+void main() {
+    data[0] = pc.mul_val;
+    data[1] = pc.add_val;
+}

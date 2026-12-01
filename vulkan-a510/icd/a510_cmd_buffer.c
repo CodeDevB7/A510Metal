@@ -265,7 +265,7 @@ a510_emit_cs_load_state_const(A510IbWriter *ib,
                               const uint32_t *dwords,
                               uint32_t num_dwords)
 {
-   uint32_t aligned = align(num_dwords, 4u);
+   uint32_t aligned = align(num_dwords, 16u); /* A510 const_upload_unit = 4 vec4s = 16 dwords */
    if (aligned == 0u)
       return;
    a510_ib_pkt7(ib, A510_CP_LOAD_STATE4, 3u + aligned);
@@ -283,6 +283,7 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
    struct a510_pipeline *pipe = cmd->compute_pipeline;
    struct ir3_shader_variant *v = pipe->variant;
    const struct ir3_info *info = &v->info;
+   const struct ir3_const_state *cs = ir3_const_state(v);
 
    if (cmd->compute_prog_dirty) {
       /* fd5_emit_restore + fd5_emit_sysmem_prep preamble for clean compute execution */
@@ -330,16 +331,22 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_pkt4(&cmd->ib, A510_REG_HLSQ_MODE_CNTL, 1u);
       a510_ib_push(&cmd->ib, 0x00000001u);
 
-      /* Disable graphics stages so CS owns the full SP/HLSQ const & instruction cache. */
+      /* Disable graphics stages & reset VS/FS max const so CS owns the full SP/HLSQ cache. */
       a510_ib_pkt4(&cmd->ib, 0x0e78bu, 5u); /* HLSQ_VS..GS_CONFIG */
       for (int s = 0; s < 5; ++s) a510_ib_push(&cmd->ib, 0u);
       a510_ib_pkt4(&cmd->ib, 0x0e584u, 5u); /* SP_VS..GS_CONFIG */
       for (int s = 0; s < 5; ++s) a510_ib_push(&cmd->ib, 0u);
+      a510_ib_pkt4(&cmd->ib, 0x0e58au, 2u); /* SP_VS_CONFIG_MAX_CONST, SP_FS_CONFIG_MAX_CONST */
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
 
       uint8_t local_id = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
       uint8_t wgid = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
       uint32_t min_const_vec4 = align(pipe->push_const_dwords, 16u) / 4u;
-      uint32_t constlen_vec4 = align(MAX2(v->constlen, MAX2(min_const_vec4, 4u)), 4u);
+      uint32_t imm_end_vec4 = (v->imm_state.count > 0u)
+         ? (cs->allocs.max_const_offset_vec4 + align(DIV_ROUND_UP(v->imm_state.count, 4u), 4u))
+         : 0u;
+      uint32_t constlen_vec4 = align(MAX2(v->constlen, MAX2(min_const_vec4, MAX2(imm_end_vec4, 4u))), 4u);
 
       /* Zero SP_CS_PVT_MEM_* before HLSQ_UPDATE_CNTL inside a510_emit_compute_program(). */
       a510_ib_pkt4(&cmd->ib, A510_REG_SP_CS_PVT_MEM_PARAM, 4u);
@@ -376,41 +383,10 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             a510_ib_push(&cmd->ib, (w < avail) ? bin_words[w] : 0u);
       }
 
-      /* Emit ir3 immediate constants (v->imm_state.values at max_const_offset_vec4). */
-      const struct ir3_const_state *cs = ir3_const_state(v);
-      if (v->imm_state.count > 0u) {
-         uint32_t off = cs->allocs.max_const_offset_vec4;
-         a510_emit_cs_load_state_const(&cmd->ib, off, v->imm_state.values, v->imm_state.count);
-      }
-
       cmd->compute_prog_dirty = false;
    }
 
-   /* Upload push constants into IR3_CONST_ALLOC_PUSH_CONSTS. */
-   if (pipe->push_const_dwords > 0u) {
-      a510_emit_cs_load_state_const(&cmd->ib, pipe->push_const_base_vec4,
-                                    (const uint32_t *)cmd->push_consts,
-                                    pipe->push_const_dwords);
-   }
-
-   /* Upload CS driver params (num_workgroups, local_size, etc.) if requested by ir3. */
-   const struct ir3_const_state *cs = ir3_const_state(v);
-   if (ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS, v->constlen)) {
-      struct ir3_driver_params_cs dp = {
-         .num_work_groups_x = gx,
-         .num_work_groups_y = gy,
-         .num_work_groups_z = gz,
-         .work_dim = 3u,
-         .local_group_size_x = pipe->local_size[0],
-         .local_group_size_y = pipe->local_size[1],
-         .local_group_size_z = pipe->local_size[2],
-      };
-      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
-      uint32_t sz_dwords = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u;
-      a510_emit_cs_load_state_const(&cmd->ib, off, (const uint32_t *)&dp,
-                                    MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
-   }
-
+   /* fd5_emit_cs_state: TPL1_CS_TEX_COUNT + SB4_CS_SSBO BEFORE ST4_CONSTANTS (matches fd5_compute.c) */
    a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_CS_TEX_COUNT, 1u);
    a510_ib_push(&cmd->ib, 0u);
 
@@ -450,6 +426,34 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] & 0xFFFFFFFFull));
          a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] >> 32));
       }
+   }
+
+   /* fd5_emit_cs_consts: push constants, driver params, and ir3 immediate constants */
+   if (pipe->push_const_dwords > 0u) {
+      a510_emit_cs_load_state_const(&cmd->ib, pipe->push_const_base_vec4,
+                                    (const uint32_t *)cmd->push_consts,
+                                    pipe->push_const_dwords);
+   }
+
+   if (ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS, v->constlen)) {
+      struct ir3_driver_params_cs dp = {
+         .num_work_groups_x = gx,
+         .num_work_groups_y = gy,
+         .num_work_groups_z = gz,
+         .work_dim = 3u,
+         .local_group_size_x = pipe->local_size[0],
+         .local_group_size_y = pipe->local_size[1],
+         .local_group_size_z = pipe->local_size[2],
+      };
+      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      uint32_t sz_dwords = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u;
+      a510_emit_cs_load_state_const(&cmd->ib, off, (const uint32_t *)&dp,
+                                    MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
+   }
+
+   if (v->imm_state.count > 0u) {
+      uint32_t off = cs->allocs.max_const_offset_vec4;
+      a510_emit_cs_load_state_const(&cmd->ib, off, v->imm_state.values, v->imm_state.count);
    }
 }
 
