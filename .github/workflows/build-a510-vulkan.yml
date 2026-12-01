@@ -2,6 +2,17 @@ name: Build A510 Vulkan 1.2 ICD & iOS 17 Metal Bundle
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26
+          - macos-15
+          - macos-14
   push:
     paths:
       - 'vulkan-a510/**'
@@ -10,7 +21,7 @@ on:
 
 jobs:
   build-ios17:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
