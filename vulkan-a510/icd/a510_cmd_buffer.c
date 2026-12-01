@@ -120,7 +120,8 @@ VKAPI_ATTR VkResult VKAPI_CALL
 a510_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
-   /* Flush UCHE + wait for idle at end of command buffer so host sees all writes. */
+   /* Wait for any in-flight CP_EXEC_CS / shaders FIRST, then invalidate/flush UCHE, then WFI. */
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
    a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
@@ -292,6 +293,17 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_push(&cmd->ib, 0u);
       a510_ib_push(&cmd->ib, 0u);
 
+      a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0x12u);
+      a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+
+      a510_ib_pkt4(&cmd->ib, 0x0e78au, 1u); /* HLSQ_UPDATE_CNTL */
+      a510_ib_push(&cmd->ib, 0x000fffffu);
+
       a510_ib_pkt7(&cmd->ib, A510_CP_SKIP_IB2_ENABLE_GLOBAL, 1u);
       a510_ib_push(&cmd->ib, 0u);
 
@@ -318,10 +330,23 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_pkt4(&cmd->ib, A510_REG_HLSQ_MODE_CNTL, 1u);
       a510_ib_push(&cmd->ib, 0x00000001u);
 
+      /* Disable graphics stages so CS owns the full SP/HLSQ const & instruction cache. */
+      a510_ib_pkt4(&cmd->ib, 0x0e78bu, 5u); /* HLSQ_VS..GS_CONFIG */
+      for (int s = 0; s < 5; ++s) a510_ib_push(&cmd->ib, 0u);
+      a510_ib_pkt4(&cmd->ib, 0x0e584u, 5u); /* SP_VS..GS_CONFIG */
+      for (int s = 0; s < 5; ++s) a510_ib_push(&cmd->ib, 0u);
+
       uint8_t local_id = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
       uint8_t wgid = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
       uint32_t min_const_vec4 = align(pipe->push_const_dwords, 16u) / 4u;
       uint32_t constlen_vec4 = align(MAX2(v->constlen, MAX2(min_const_vec4, 4u)), 4u);
+
+      /* Zero SP_CS_PVT_MEM_* before HLSQ_UPDATE_CNTL inside a510_emit_compute_program(). */
+      a510_ib_pkt4(&cmd->ib, A510_REG_SP_CS_PVT_MEM_PARAM, 4u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
 
       A510ComputeProgramDesc pdesc = {
          .shader_iova = pipe->shader_bo.iova,
@@ -336,13 +361,6 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          .has_ssbo = v->has_ssbo || (pipe->layout && pipe->layout->num_ssbos > 0u),
       };
       (void)a510_emit_compute_program(&cmd->ib, &pdesc);
-
-      /* Zero SP_CS_PVT_MEM_* (fd5_emit_shader_obj) when shader uses no private spill memory. */
-      a510_ib_pkt4(&cmd->ib, A510_REG_SP_CS_PVT_MEM_PARAM, 4u);
-      a510_ib_push(&cmd->ib, 0u);
-      a510_ib_push(&cmd->ib, 0u);
-      a510_ib_push(&cmd->ib, 0u);
-      a510_ib_push(&cmd->ib, 0u);
 
       /* Preload shader instructions into SP instruction cache (fd5_emit_shader). */
       if (v->instrlen > 0u && v->instrlen <= 32u) {

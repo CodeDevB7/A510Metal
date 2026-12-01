@@ -307,8 +307,10 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
         p_vkDestroyShaderModule(dev, mod, NULL);
     }
 
+    uint32_t w0 = words[0], w1 = words[1], w64 = words[64];
     char report[64];
-    snprintf(report, sizeof(report), "%.8s A510 VK fill=%d/1024 comp=%d/1024", who, fill_good, comp_good);
+    snprintf(report, sizeof(report), "%.6s f=%d c=%d %08x %08x %08x",
+             who, fill_good, comp_good, w0, w1, w64);
     a510_report_text(&mc, report);
 
     p_vkDestroyBuffer(dev, buf, NULL);
