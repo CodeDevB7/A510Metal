@@ -811,10 +811,3 @@ vkGetInstanceProcAddr(VkInstance _instance, const char *pName)
 {
    return vk_icdGetInstanceProcAddr(_instance, pName);
 }
-
-PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
-vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t *pSupportedVersion)
-{
-   *pSupportedVersion = MIN2(*pSupportedVersion, 5u);
-   return VK_SUCCESS;
-}
