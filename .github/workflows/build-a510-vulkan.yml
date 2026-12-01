@@ -27,37 +27,14 @@ jobs:
           cd "$RUNNER_TEMP/mesa"
           git init -q
           git remote add origin https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa
-          git config core.sparseCheckout true
-          cat > .git/info/sparse-checkout << 'EOF'
-          /*
-          !/*/*
-          bin/
-          include/
-          build-support/
-          subprojects/
-          src/meson.build
-          src/c11/
-          src/compiler/
-          src/freedreno/
-          src/util/
-          src/vulkan/
-          src/getopt/
-          src/gtest/
-          src/loader/
-          src/mesa/main/
-          src/mesa/program/
-          src/android_stub/
-          src/amd/common/
-          src/amd/vulkan/bvh/
-          src/amd/vulkan/tools/
-          src/tool/
-          src/virtio/virtio-gpu/
-          src/gallium/include/
-          src/gallium/auxiliary/
-          src/gallium/frontends/
-          src/gallium/drivers/llvmpipe/
-          src/gbm/
-          EOF
+          git sparse-checkout init --cone
+          git sparse-checkout set \
+            bin include build-support subprojects \
+            src/c11 src/compiler src/freedreno src/util src/vulkan \
+            src/getopt src/gtest src/loader src/mesa/main src/mesa/program \
+            src/android_stub src/amd/common src/amd/vulkan/bvh src/amd/vulkan/tools \
+            src/tool src/virtio/virtio-gpu src/gallium/include src/gallium/auxiliary \
+            src/gallium/frontends src/gallium/drivers/llvmpipe src/gbm
           git fetch --depth 1 --filter=blob:none origin 85fda3b36405bcaea8bffc64aa4f2651dc90770d
           git checkout -q FETCH_HEAD
 
