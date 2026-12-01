@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef A510_SMOKE_RUNNER_H
+#define A510_SMOKE_RUNNER_H
+
+#define VK_NO_PROTOTYPES 1
+#include <vulkan/vulkan_core.h>
+
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "../kernel/NativeAdrenoABI_v2.h"
+#include "../kernel/NativeAdrenoA510PM4.h"
+#include "A510SmokeShaders.h"
+
+typedef int (*A510IOServiceOpenFn)(unsigned, unsigned, uint32_t, unsigned *);
+typedef int (*A510IOServiceCloseFn)(unsigned);
+typedef int (*A510IOCallStructFn)(unsigned, uint32_t, const void *, size_t, void *, size_t *);
+typedef int (*A510IOMapMem64Fn)(unsigned, uint32_t, unsigned, uint64_t *, uint64_t *, uint32_t);
+typedef int (*A510IOUnmapMem64Fn)(unsigned, uint32_t, unsigned, uint64_t);
+
+struct A510MarkerClient {
+    unsigned port;
+    unsigned conn;
+    uint32_t selector;
+    A510IOServiceOpenFn open_fn;
+    A510IOServiceCloseFn close_fn;
+    A510IOCallStructFn call_fn;
+    A510IOMapMem64Fn map_fn;
+    A510IOUnmapMem64Fn unmap_fn;
+};
+
+static inline void a510_mark(struct A510MarkerClient *mc, uint16_t val) {
+    unsigned c = 0;
+    if (mc && mc->open_fn && mc->port) {
+        if (mc->open_fn(mc->port, mach_task_self(), 0x41470000u | val, &c) == 0 && c && mc->close_fn)
+            mc->close_fn(c);
+    }
+}
+
+static inline int a510_tunnel_call(struct A510MarkerClient *mc, uint32_t method,
+                                   const void *in_buf, size_t in_sz, void *out_buf, size_t out_sz) {
+    uint8_t buf[8u + sizeof(struct NativeAdrenoAbiSubmit)];
+    if (in_sz > sizeof(struct NativeAdrenoAbiSubmit)) return -1;
+    uint32_t hdr[2] = { 0x4E544E4Cu, method };
+    memcpy(buf, hdr, 8u);
+    if (in_sz && in_buf) memcpy(buf + 8u, in_buf, in_sz);
+    size_t os = out_sz;
+    return mc->call_fn(mc->conn, mc->selector, buf, 8u + in_sz, out_sz ? out_buf : NULL, out_sz ? &os : NULL);
+}
+
+static inline void a510_report_text(struct A510MarkerClient *mc, const char *text) {
+    if (!mc || !mc->conn) return;
+    struct NativeAdrenoAbiMetadata meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.handle = 0;
+    size_t len = strlen(text);
+    if (len > NativeAdrenoAbiMetadataBytes) len = NativeAdrenoAbiMetadataBytes;
+    meta.bytes = (uint32_t)len;
+    memcpy(meta.text, text, len);
+    (void)a510_tunnel_call(mc, NativeAdrenoMethodSetMetadata, &meta, sizeof(meta), NULL, 0u);
+}
+
+static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const char *icd_path) {
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
+    if (!iokit) return -1;
+
+    struct A510MarkerClient mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.port = port;
+    mc.open_fn = (A510IOServiceOpenFn)dlsym(iokit, "IOServiceOpen");
+    mc.close_fn = (A510IOServiceCloseFn)dlsym(iokit, "IOServiceClose");
+    mc.call_fn = (A510IOCallStructFn)dlsym(iokit, "IOConnectCallStructMethod");
+    mc.map_fn = (A510IOMapMem64Fn)dlsym(iokit, "IOConnectMapMemory64");
+    mc.unmap_fn = (A510IOUnmapMem64Fn)dlsym(iokit, "IOConnectUnmapMemory64");
+    if (!mc.open_fn || !mc.call_fn || !mc.map_fn) return -2;
+
+    a510_mark(&mc, 0x0001u);
+
+    /* Open KMD connection for reporting & raw smoke check */
+    if (mc.open_fn(port, mach_task_self(), 0x4147u, &mc.conn) == 0 && mc.conn) {
+        uint32_t probe[2] = { 0x4E544E4Cu, 0xFFFFFFFFu };
+        for (uint32_t s = 0; s < 256u; ++s) {
+            if (mc.call_fn(mc.conn, s, probe, sizeof(probe), NULL, NULL) == 0) {
+                mc.selector = s;
+                break;
+            }
+        }
+    }
+    a510_mark(&mc, 0x6000u);
+
+    void *vklib = dlopen(icd_path, RTLD_NOW | RTLD_LOCAL);
+    if (!vklib) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "%.8s vk dlopen fail", who);
+        a510_report_text(&mc, msg);
+        a510_mark(&mc, 0x6f01u);
+        if (mc.conn) mc.close_fn(mc.conn);
+        return -3;
+    }
+    a510_mark(&mc, 0x6001u);
+
+    PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(vklib, "vk_icdGetInstanceProcAddr");
+    if (!gipa) gipa = (PFN_vkGetInstanceProcAddr)dlsym(vklib, "vkGetInstanceProcAddr");
+    if (!gipa) { a510_mark(&mc, 0x6f02u); return -4; }
+    a510_mark(&mc, 0x6002u);
+
+    PFN_vkCreateInstance pCreateInst = (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (!pCreateInst) { a510_mark(&mc, 0x6f03u); return -5; }
+
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    app.apiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+    VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    ici.pApplicationInfo = &app;
+    VkInstance inst = VK_NULL_HANDLE;
+    if (pCreateInst(&ici, NULL, &inst) != VK_SUCCESS) { a510_mark(&mc, 0x6f03u); return -6; }
+    a510_mark(&mc, 0x6003u);
+
+    PFN_vkEnumeratePhysicalDevices pEnumPdev = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+    PFN_vkCreateDevice pCreateDev = (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice");
+    PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(inst, "vkGetDeviceProcAddr");
+    PFN_vkDestroyInstance pDestroyInst = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+
+    uint32_t pdevCount = 1;
+    VkPhysicalDevice pdev = VK_NULL_HANDLE;
+    if (!pEnumPdev || pEnumPdev(inst, &pdevCount, &pdev) != VK_SUCCESS || pdevCount == 0) {
+        a510_mark(&mc, 0x6f04u);
+        return -7;
+    }
+    a510_mark(&mc, 0x6004u);
+
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+    qci.queueFamilyIndex = 0;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &prio;
+    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    VkDevice dev = VK_NULL_HANDLE;
+    if (!pCreateDev || pCreateDev(pdev, &dci, NULL, &dev) != VK_SUCCESS) {
+        a510_mark(&mc, 0x6f05u);
+        return -8;
+    }
+    a510_mark(&mc, 0x6005u);
+
+#define LOAD_DEV(fn) PFN_##fn p_##fn = (PFN_##fn)gdpa(dev, #fn)
+    LOAD_DEV(vkDestroyDevice); LOAD_DEV(vkGetDeviceQueue); LOAD_DEV(vkCreateCommandPool);
+    LOAD_DEV(vkDestroyCommandPool); LOAD_DEV(vkAllocateCommandBuffers); LOAD_DEV(vkResetCommandBuffer);
+    LOAD_DEV(vkBeginCommandBuffer); LOAD_DEV(vkEndCommandBuffer); LOAD_DEV(vkCmdFillBuffer);
+    LOAD_DEV(vkCreateBuffer); LOAD_DEV(vkDestroyBuffer); LOAD_DEV(vkGetBufferMemoryRequirements);
+    LOAD_DEV(vkAllocateMemory); LOAD_DEV(vkFreeMemory); LOAD_DEV(vkBindBufferMemory);
+    LOAD_DEV(vkMapMemory); LOAD_DEV(vkCreateFence); LOAD_DEV(vkDestroyFence);
+    LOAD_DEV(vkQueueSubmit); LOAD_DEV(vkWaitForFences); LOAD_DEV(vkCreateShaderModule);
+    LOAD_DEV(vkDestroyShaderModule); LOAD_DEV(vkCreateDescriptorSetLayout); LOAD_DEV(vkDestroyDescriptorSetLayout);
+    LOAD_DEV(vkCreatePipelineLayout); LOAD_DEV(vkDestroyPipelineLayout); LOAD_DEV(vkCreateComputePipelines);
+    LOAD_DEV(vkDestroyPipeline); LOAD_DEV(vkCreateDescriptorPool); LOAD_DEV(vkDestroyDescriptorPool);
+    LOAD_DEV(vkAllocateDescriptorSets); LOAD_DEV(vkUpdateDescriptorSets); LOAD_DEV(vkCmdBindPipeline);
+    LOAD_DEV(vkCmdBindDescriptorSets); LOAD_DEV(vkCmdPushConstants); LOAD_DEV(vkCmdDispatch);
+    LOAD_DEV(vkCmdPipelineBarrier);
+#undef LOAD_DEV
+
+    VkQueue queue = VK_NULL_HANDLE;
+    p_vkGetDeviceQueue(dev, 0, 0, &queue);
+    VkCommandPoolCreateInfo cpci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    p_vkCreateCommandPool(dev, &cpci, NULL, &pool);
+    VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    cbai.commandPool = pool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    p_vkAllocateCommandBuffers(dev, &cbai, &cmd);
+
+    /* ---- Test 1: vkCmdFillBuffer (4096 B, first half = 0xC0FFEE42) ---- */
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = 4096;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    p_vkCreateBuffer(dev, &bci, NULL, &buf);
+    VkMemoryRequirements req;
+    p_vkGetBufferMemoryRequirements(dev, buf, &req);
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = 0;
+    p_vkAllocateMemory(dev, &mai, NULL, &mem);
+    p_vkBindBufferMemory(dev, buf, mem, 0);
+    void *mapped = NULL;
+    p_vkMapMemory(dev, mem, 0, 4096, 0, &mapped);
+    volatile uint32_t *words = (volatile uint32_t *)mapped;
+    for (uint32_t i = 0; i < 1024; ++i) words[i] = 0xDEADBEEFu;
+    a510_mark(&mc, 0x6007u);
+
+    VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    p_vkBeginCommandBuffer(cmd, &cbi);
+    p_vkCmdFillBuffer(cmd, buf, 0, 2048, 0xC0FFEE42u);
+    p_vkEndCommandBuffer(cmd);
+
+    VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VkFence fence = VK_NULL_HANDLE;
+    p_vkCreateFence(dev, &fci, NULL, &fence);
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    p_vkQueueSubmit(queue, 1, &si, fence);
+    p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+    p_vkDestroyFence(dev, fence, NULL);
+
+    int fill_good = 0;
+    for (uint32_t i = 0; i < 512; ++i) fill_good += (words[i] == 0xC0FFEE42u);
+    for (uint32_t i = 512; i < 1024; ++i) fill_good += (words[i] == 0xDEADBEEFu);
+    if (fill_good == 1024) a510_mark(&mc, 0x600au);
+
+    /* ---- Test 2: Real SPIR-V -> ir3 gen5 Compute Shader Dispatch! ---- */
+    int comp_good = -1;
+    a510_mark(&mc, 0x6100u);
+    for (uint32_t i = 0; i < 1024; ++i) words[i] = 0xDEADBEEFu;
+
+    VkShaderModuleCreateInfo smci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    smci.codeSize = sizeof(kSpv_smoke_fill_comp);
+    smci.pCode = kSpv_smoke_fill_comp;
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (p_vkCreateShaderModule(dev, &smci, NULL, &mod) == VK_SUCCESS) {
+        VkDescriptorSetLayoutBinding bind = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
+        VkDescriptorSetLayoutCreateInfo dslci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        dslci.bindingCount = 1;
+        dslci.pBindings = &bind;
+        VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+        p_vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
+
+        VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
+        VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1;
+        plci.pSetLayouts = &dsl;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges = &pcr;
+        VkPipelineLayout pl = VK_NULL_HANDLE;
+        p_vkCreatePipelineLayout(dev, &plci, NULL, &pl);
+
+        VkComputePipelineCreateInfo cpipe_ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        cpipe_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpipe_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpipe_ci.stage.module = mod;
+        cpipe_ci.stage.pName = "main";
+        cpipe_ci.layout = pl;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpipe_ci, NULL, &pipe) == VK_SUCCESS) {
+            a510_mark(&mc, 0x6101u);
+            VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
+            VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+            dpci.maxSets = 1;
+            dpci.poolSizeCount = 1;
+            dpci.pPoolSizes = &dps;
+            VkDescriptorPool dpool = VK_NULL_HANDLE;
+            p_vkCreateDescriptorPool(dev, &dpci, NULL, &dpool);
+            VkDescriptorSetAllocateInfo dsai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool = dpool;
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts = &dsl;
+            VkDescriptorSet dset = VK_NULL_HANDLE;
+            p_vkAllocateDescriptorSets(dev, &dsai, &dset);
+
+            VkDescriptorBufferInfo dbi = { buf, 0, 4096 };
+            VkWriteDescriptorSet wds = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            wds.dstSet = dset;
+            wds.descriptorCount = 1;
+            wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            wds.pBufferInfo = &dbi;
+            p_vkUpdateDescriptorSets(dev, 1, &wds, 0, NULL);
+
+            p_vkResetCommandBuffer(cmd, 0);
+            p_vkBeginCommandBuffer(cmd, &cbi);
+            p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+            p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &dset, 0, NULL);
+            uint32_t pc[2] = { 3u, 0x1000u };
+            p_vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+            p_vkCmdDispatch(cmd, 16, 1, 1);
+            p_vkEndCommandBuffer(cmd);
+            a510_mark(&mc, 0x6102u);
+
+            p_vkCreateFence(dev, &fci, NULL, &fence);
+            p_vkQueueSubmit(queue, 1, &si, fence);
+            p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+            p_vkDestroyFence(dev, fence, NULL);
+            a510_mark(&mc, 0x6103u);
+
+            comp_good = 0;
+            for (uint32_t i = 0; i < 1024; ++i) comp_good += (words[i] == i * 3u + 0x1000u);
+            if (comp_good == 1024) a510_mark(&mc, 0x6104u);
+
+            p_vkDestroyDescriptorPool(dev, dpool, NULL);
+            p_vkDestroyPipeline(dev, pipe, NULL);
+        }
+        p_vkDestroyPipelineLayout(dev, pl, NULL);
+        p_vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+        p_vkDestroyShaderModule(dev, mod, NULL);
+    }
+
+    char report[64];
+    snprintf(report, sizeof(report), "%.8s A510 VK fill=%d/1024 comp=%d/1024", who, fill_good, comp_good);
+    a510_report_text(&mc, report);
+
+    p_vkDestroyBuffer(dev, buf, NULL);
+    p_vkFreeMemory(dev, mem, NULL);
+    p_vkDestroyCommandPool(dev, pool, NULL);
+    p_vkDestroyDevice(dev, NULL);
+    pDestroyInst(inst, NULL);
+    if (mc.conn) mc.close_fn(mc.conn);
+    return (fill_good == 1024 && comp_good == 1024) ? 0 : 1;
+}
+
+#endif

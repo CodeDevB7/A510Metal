@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: MIT */
+#include "a510_vk_private.h"
+
+#include <string.h>
+
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+#include "compiler/spirv/nir_spirv.h"
+#include "ir3/ir3_nir.h"
+#include "vk_alloc.h"
+#include "vk_pipeline.h"
+
+struct a510_lower_ctx {
+   const struct a510_pipeline_layout *layout;
+   uint32_t push_base_vec4;
+};
+
+static bool
+a510_lower_vulkan_intrinsics_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const struct a510_lower_ctx *ctx = (const struct a510_lower_ctx *)data;
+   b->cursor = nir_before_instr(&intr->instr);
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_vulkan_resource_index: {
+      uint32_t set = nir_intrinsic_desc_set(intr);
+      uint32_t binding = nir_intrinsic_binding(intr);
+      VkDescriptorType dtype = nir_intrinsic_desc_type(intr);
+      int slot = 0;
+      if (ctx->layout && set < A510_MAX_SETS && binding < A510_MAX_BINDINGS_PER_SET) {
+         if (dtype == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+             dtype == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+            if (ctx->layout->ssbo_slot[set][binding] >= 0)
+               slot = ctx->layout->ssbo_slot[set][binding];
+         } else {
+            if (ctx->layout->ubo_slot[set][binding] >= 0)
+               slot = ctx->layout->ubo_slot[set][binding];
+         }
+      }
+      nir_def *idx = nir_iadd_imm(b, intr->src[0].ssa, (uint32_t)slot);
+      if (intr->def.num_components == 1) {
+         nir_def_replace(&intr->def, idx);
+      } else {
+         nir_def *comps[4] = { idx, nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0) };
+         nir_def_replace(&intr->def, nir_vec(b, comps, intr->def.num_components));
+      }
+      return true;
+   }
+
+   case nir_intrinsic_load_vulkan_descriptor: {
+      nir_def *src = intr->src[0].ssa;
+      if (src->num_components == intr->def.num_components) {
+         nir_def_replace(&intr->def, src);
+      } else {
+         nir_def *c0 = nir_channel(b, src, 0);
+         nir_def *comps[4] = { c0, nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0) };
+         nir_def_replace(&intr->def, nir_vec(b, comps, intr->def.num_components));
+      }
+      return true;
+   }
+
+   case nir_intrinsic_load_push_constant: {
+      uint32_t base_dwords = (nir_intrinsic_base(intr) / 4u) + ctx->push_base_vec4 * 4u;
+      nir_def *off_dwords = nir_ushr_imm(b, intr->src[0].ssa, 2);
+      nir_def *load = nir_load_const_ir3(b, intr->def.num_components, intr->def.bit_size,
+                                         off_dwords, .base = base_dwords);
+      nir_def_replace(&intr->def, load);
+      return true;
+   }
+
+   default:
+      return false;
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateComputePipelines(VkDevice _device,
+                            VkPipelineCache pipelineCache,
+                            uint32_t createInfoCount,
+                            const VkComputePipelineCreateInfo *pCreateInfos,
+                            const VkAllocationCallbacks *pAllocator,
+                            VkPipeline *pPipelines)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   (void)pipelineCache;
+
+   for (uint32_t i = 0u; i < createInfoCount; ++i) {
+      pPipelines[i] = VK_NULL_HANDLE;
+      const VkComputePipelineCreateInfo *ci = &pCreateInfos[i];
+      VK_FROM_HANDLE(a510_pipeline_layout, pl, ci->layout);
+
+      struct a510_pipeline *pipe =
+         vk_object_zalloc(&dev->vk, pAllocator, sizeof(*pipe), VK_OBJECT_TYPE_PIPELINE);
+      if (!pipe)
+         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+      pipe->layout = pl;
+
+      const struct spirv_to_nir_options spirv_opts = {
+         .environment = NIR_SPIRV_VULKAN,
+         .ubo_addr_format = nir_address_format_32bit_index_offset,
+         .ssbo_addr_format = nir_address_format_32bit_index_offset,
+         .phys_ssbo_addr_format = nir_address_format_64bit_global,
+         .push_const_addr_format = nir_address_format_logical,
+         .shared_addr_format = nir_address_format_32bit_offset,
+         .caps = {
+            .storage_16bit = false,
+            .subgroup_basic = true,
+            .variable_pointers = true,
+         },
+      };
+
+      nir_shader *nir = NULL;
+      VkResult vr = vk_pipeline_shader_stage_to_nir(
+         &dev->vk, 0, &ci->stage, &spirv_opts,
+         ir3_get_compiler_options(dev->compiler), NULL, &nir);
+      if (vr != VK_SUCCESS || !nir) {
+         vk_object_free(&dev->vk, pAllocator, pipe);
+         return vr != VK_SUCCESS ? vr : vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+      }
+
+      pipe->local_size[0] = MAX2(nir->info.workgroup_size[0], 1u);
+      pipe->local_size[1] = MAX2(nir->info.workgroup_size[1], 1u);
+      pipe->local_size[2] = MAX2(nir->info.workgroup_size[2], 1u);
+
+      NIR_PASS(_, nir, nir_lower_system_values);
+      nir_lower_compute_system_values_options csv_opts = { 0 };
+      NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_opts);
+
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo,
+               nir_address_format_32bit_index_offset);
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
+               nir_address_format_logical);
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
+               nir_address_format_32bit_offset);
+
+      uint32_t push_dwords = pl ? align(pl->push_const_size, 16u) / 4u : 0u;
+      uint32_t push_vec4s = push_dwords / 4u;
+      pipe->push_const_base_vec4 = 0u;
+      pipe->push_const_dwords = push_dwords;
+
+      struct a510_lower_ctx lctx = {
+         .layout = pl,
+         .push_base_vec4 = pipe->push_const_base_vec4,
+      };
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_vulkan_intrinsics_cb,
+               nir_metadata_control_flow, &lctx);
+
+      struct ir3_shader_options sopts = {
+         .api_wavesize = IR3_SINGLE_OR_DOUBLE,
+         .real_wavesize = IR3_SINGLE_OR_DOUBLE,
+         .push_consts_type = push_vec4s ? IR3_PUSH_CONSTS_PER_STAGE : IR3_PUSH_CONSTS_NONE,
+         .push_consts_base = pipe->push_const_base_vec4,
+         .push_consts_dwords = push_dwords,
+      };
+      if (push_vec4s > 0u) {
+         sopts.const_allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 = 0u;
+         sopts.const_allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].size_vec4 = push_vec4s;
+         sopts.const_allocs.max_const_offset_vec4 = push_vec4s;
+      }
+
+      pipe->shader = ir3_shader_from_nir(dev->compiler, nir, &sopts);
+      if (!pipe->shader) {
+         vk_object_free(&dev->vk, pAllocator, pipe);
+         return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+      }
+
+      struct ir3_shader_key key = { 0 };
+      pipe->variant = ir3_shader_create_variant(pipe->shader, &key, false);
+      if (!pipe->variant) {
+         ir3_shader_destroy(pipe->shader);
+         vk_object_free(&dev->vk, pAllocator, pipe);
+         return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+      }
+
+      void *bin = ir3_shader_assemble(pipe->variant);
+      uint32_t bin_bytes = pipe->variant->info.size;
+      if (!bin || bin_bytes == 0u) {
+         free(bin);
+         ir3_shader_destroy(pipe->shader);
+         vk_object_free(&dev->vk, pAllocator, pipe);
+         return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+      }
+
+      uint64_t bo_bytes = align64(bin_bytes, 4096ull);
+      if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, &pipe->shader_bo) != 0 ||
+          a510_knl_bo_cpu_map(&dev->knl, &pipe->shader_bo) != 0) {
+         free(bin);
+         (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+         ir3_shader_destroy(pipe->shader);
+         vk_object_free(&dev->vk, pAllocator, pipe);
+         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      }
+      memcpy(pipe->shader_bo.cpu_ptr, bin, bin_bytes);
+      __sync_synchronize();
+      free(bin);
+
+      pPipelines[i] = a510_pipeline_to_handle(pipe);
+   }
+
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyPipeline(VkDevice _device, VkPipeline _pipeline, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_pipeline, pipe, _pipeline);
+   if (!pipe)
+      return;
+   if (dev->last_submitted_fence)
+      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
+   if (pipe->shader_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+   if (pipe->shader)
+      ir3_shader_destroy(pipe->shader);
+   vk_object_free(&dev->vk, pAllocator, pipe);
+}

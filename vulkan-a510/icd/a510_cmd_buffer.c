@@ -1,0 +1,484 @@
+/* SPDX-License-Identifier: MIT */
+#include "a510_vk_private.h"
+
+#include <string.h>
+
+#include "a5xx.xml.h"
+#include "adreno_pm4.xml.h"
+#include "vk_alloc.h"
+
+static void
+a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
+{
+   cmd->ib.count = 0u;
+   cmd->compute_pipeline = NULL;
+   cmd->compute_layout = NULL;
+   memset(cmd->sets, 0, sizeof(cmd->sets));
+   memset(cmd->push_consts, 0, sizeof(cmd->push_consts));
+   cmd->compute_prog_dirty = true;
+}
+
+static VkResult
+a510_cmd_create(struct vk_command_pool *pool,
+                VkCommandBufferLevel level,
+                struct vk_command_buffer **cmd_out)
+{
+   struct a510_device *dev = container_of(pool->base.device, struct a510_device, vk);
+   struct a510_cmd_buffer *cmd =
+      vk_zalloc(&pool->alloc, sizeof(*cmd), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!cmd)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   VkResult result = vk_command_buffer_init(pool, &cmd->vk, &a510_cmd_buffer_ops, level);
+   if (result != VK_SUCCESS) {
+      vk_free(&pool->alloc, cmd);
+      return result;
+   }
+
+   cmd->device = dev;
+   if (a510_knl_bo_alloc(&dev->knl, A510_CMD_BO_BYTES, 12u, false, &cmd->ib_bo) != 0 ||
+       a510_knl_bo_cpu_map(&dev->knl, &cmd->ib_bo) != 0) {
+      (void)a510_knl_bo_free(&dev->knl, &cmd->ib_bo);
+      vk_command_buffer_finish(&cmd->vk);
+      vk_free(&pool->alloc, cmd);
+      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   }
+   cmd->has_ib = true;
+   a510_ib_writer_init(&cmd->ib, (uint32_t *)cmd->ib_bo.cpu_ptr, A510_CMD_BO_BYTES / 4u);
+   a510_cmd_reset_state(cmd);
+
+   *cmd_out = &cmd->vk;
+   return VK_SUCCESS;
+}
+
+static void
+a510_cmd_reset(struct vk_command_buffer *vk_cmd, VkCommandBufferResetFlags flags)
+{
+   struct a510_cmd_buffer *cmd = container_of(vk_cmd, struct a510_cmd_buffer, vk);
+   (void)flags;
+   vk_command_buffer_reset(&cmd->vk);
+   a510_cmd_reset_state(cmd);
+}
+
+static void
+a510_cmd_destroy(struct vk_command_buffer *vk_cmd)
+{
+   struct a510_cmd_buffer *cmd = container_of(vk_cmd, struct a510_cmd_buffer, vk);
+   struct a510_device *dev = cmd->device;
+   if (dev->last_submitted_fence)
+      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
+   if (cmd->has_ib)
+      (void)a510_knl_bo_free(&dev->knl, &cmd->ib_bo);
+   vk_command_buffer_finish(&cmd->vk);
+   vk_free(&cmd->vk.pool->alloc, cmd);
+}
+
+const struct vk_command_buffer_ops a510_cmd_buffer_ops = {
+   .create = a510_cmd_create,
+   .reset = a510_cmd_reset,
+   .destroy = a510_cmd_destroy,
+};
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo *pBeginInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   vk_command_buffer_begin(&cmd->vk, pBeginInfo);
+   a510_cmd_reset_state(cmd);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_EndCommandBuffer(VkCommandBuffer commandBuffer)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   /* Flush UCHE + wait for idle at end of command buffer so host sees all writes. */
+   a510_ib_pkt4(&cmd->ib, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0x12u);
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   __sync_synchronize();
+   return vk_command_buffer_end(&cmd->vk);
+}
+
+/* ---------- Transfer & Barrier Commands ---------- */
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdFillBuffer(VkCommandBuffer commandBuffer,
+                   VkBuffer dstBuffer,
+                   VkDeviceSize dstOffset,
+                   VkDeviceSize size,
+                   uint32_t data)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, dstBuffer);
+
+   uint64_t bytes = vk_buffer_range(&buf->vk, dstOffset, size);
+   uint64_t addr = buf->iova + dstOffset;
+   uint64_t dwords = bytes / 4u;
+
+   /* Emit burst CP_MEM_WRITE packets (verified on physical Adreno 510 silicon!). */
+   while (dwords > 0u) {
+      uint32_t chunk = (uint32_t)MIN2(dwords, 512u);
+      a510_ib_pkt7(&cmd->ib, A510_CP_MEM_WRITE, 2u + chunk);
+      a510_ib_push(&cmd->ib, (uint32_t)(addr & 0xFFFFFFFFull));
+      a510_ib_push(&cmd->ib, (uint32_t)(addr >> 32));
+      for (uint32_t i = 0u; i < chunk; ++i)
+         a510_ib_push(&cmd->ib, data);
+      addr += (uint64_t)chunk * 4u;
+      dwords -= chunk;
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCopyBufferInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, src, pCopyBufferInfo->srcBuffer);
+   VK_FROM_HANDLE(a510_buffer, dst, pCopyBufferInfo->dstBuffer);
+
+   for (uint32_t r = 0u; r < pCopyBufferInfo->regionCount; ++r) {
+      const VkBufferCopy2 *reg = &pCopyBufferInfo->pRegions[r];
+      uint64_t saddr = src->iova + reg->srcOffset;
+      uint64_t daddr = dst->iova + reg->dstOffset;
+      uint64_t dwords = reg->size / 4u;
+      for (uint64_t i = 0u; i < dwords; ++i) {
+         /* A5xx CP_MEM_TO_MEM (0x73): 1 dword copy per packet. */
+         a510_ib_pkt7(&cmd->ib, CP_MEM_TO_MEM, 5u);
+         a510_ib_push(&cmd->ib, 0u);
+         a510_ib_push(&cmd->ib, (uint32_t)((daddr + i * 4u) & 0xFFFFFFFFull));
+         a510_ib_push(&cmd->ib, (uint32_t)((daddr + i * 4u) >> 32));
+         a510_ib_push(&cmd->ib, (uint32_t)((saddr + i * 4u) & 0xFFFFFFFFull));
+         a510_ib_push(&cmd->ib, (uint32_t)((saddr + i * 4u) >> 32));
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   (void)pDependencyInfo;
+
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   a510_ib_pkt4(&cmd->ib, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, 0x12u);
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_ME, 0u);
+}
+
+/* ---------- Compute Binding & Dispatch ---------- */
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdBindPipeline(VkCommandBuffer commandBuffer,
+                     VkPipelineBindPoint pipelineBindPoint,
+                     VkPipeline _pipeline)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_pipeline, pipe, _pipeline);
+   if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
+      cmd->compute_pipeline = pipe;
+      cmd->compute_prog_dirty = true;
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
+                           VkPipelineBindPoint pipelineBindPoint,
+                           VkPipelineLayout layout,
+                           uint32_t firstSet,
+                           uint32_t descriptorSetCount,
+                           const VkDescriptorSet *pDescriptorSets,
+                           uint32_t dynamicOffsetCount,
+                           const uint32_t *pDynamicOffsets)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_pipeline_layout, pl, layout);
+   (void)dynamicOffsetCount;
+   (void)pDynamicOffsets;
+   if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
+      cmd->compute_layout = pl;
+      for (uint32_t i = 0u; i < descriptorSetCount; ++i) {
+         if (firstSet + i < A510_MAX_SETS) {
+            VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
+            cmd->sets[firstSet + i] = ds;
+         }
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdPushConstants(VkCommandBuffer commandBuffer,
+                      VkPipelineLayout layout,
+                      VkShaderStageFlags stageFlags,
+                      uint32_t offset,
+                      uint32_t size,
+                      const void *pValues)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   (void)layout;
+   (void)stageFlags;
+   if (offset < A510_MAX_PUSH_CONST_BYTES) {
+      uint32_t n = MIN2(size, A510_MAX_PUSH_CONST_BYTES - offset);
+      memcpy(cmd->push_consts + offset, pValues, n);
+   }
+}
+
+static void
+a510_emit_cs_load_state_const(A510IbWriter *ib,
+                              uint32_t dst_vec4,
+                              const uint32_t *dwords,
+                              uint32_t num_dwords)
+{
+   uint32_t aligned = align(num_dwords, 4u);
+   if (aligned == 0u)
+      return;
+   a510_ib_pkt7(ib, A510_CP_LOAD_STATE4, 3u + aligned);
+   a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(dst_vec4) |
+                    CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                    CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
+                    CP_LOAD_STATE4_0_NUM_UNIT(aligned / 4u));
+   a510_ib_push(ib, CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u) |
+                    CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
+   a510_ib_push(ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+   for (uint32_t i = 0u; i < aligned; ++i)
+      a510_ib_push(ib, (i < num_dwords) ? dwords[i] : 0u);
+}
+
+static void
+a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
+                                     uint32_t gx, uint32_t gy, uint32_t gz)
+{
+   struct a510_pipeline *pipe = cmd->compute_pipeline;
+   struct ir3_shader_variant *v = pipe->variant;
+   const struct ir3_info *info = &v->info;
+
+   if (cmd->compute_prog_dirty) {
+      uint8_t local_id = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+      uint8_t wgid = (uint8_t)ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+
+      A510ComputeProgramDesc pdesc = {
+         .shader_iova = pipe->shader_bo.iova,
+         .instrlen_blocks = v->instrlen,
+         .constlen_vec4 = align(v->constlen, 4u),
+         .max_full_reg = (info->max_reg < 0) ? 0xffu : (uint32_t)info->max_reg,
+         .max_half_reg = (info->max_half_reg < 0) ? 0xffu : (uint32_t)info->max_half_reg,
+         .branchstack = ir3_shader_branchstack_hw(v),
+         .local_id_regid = local_id,
+         .wgid_constid = wgid,
+         .double_threadsize = info->double_threadsize,
+         .has_ssbo = v->has_ssbo || (pipe->layout && pipe->layout->num_ssbos > 0u),
+      };
+      (void)a510_emit_compute_program(&cmd->ib, &pdesc);
+
+      /* Preload shader instructions into SP instruction cache (fd5_emit_shader). */
+      if (v->instrlen > 0u && v->instrlen <= 32u) {
+         a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
+         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
+                                CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
+                                CP_LOAD_STATE4_0_NUM_UNIT(v->instrlen));
+         a510_ib_push(&cmd->ib, ((uint32_t)(pipe->shader_bo.iova & 0xFFFFFFFFull)) |
+                                CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER));
+         a510_ib_push(&cmd->ib, (uint32_t)(pipe->shader_bo.iova >> 32));
+      }
+
+      /* Emit ir3 immediate constants (v->imm_state.values at max_const_offset_vec4). */
+      const struct ir3_const_state *cs = ir3_const_state(v);
+      if (v->imm_state.count > 0u) {
+         uint32_t off = cs->allocs.max_const_offset_vec4;
+         a510_emit_cs_load_state_const(&cmd->ib, off, v->imm_state.values, v->imm_state.count);
+      }
+
+      cmd->compute_prog_dirty = false;
+   }
+
+   /* Upload push constants into IR3_CONST_ALLOC_PUSH_CONSTS. */
+   if (pipe->push_const_dwords > 0u) {
+      a510_emit_cs_load_state_const(&cmd->ib, pipe->push_const_base_vec4,
+                                    (const uint32_t *)cmd->push_consts,
+                                    pipe->push_const_dwords);
+   }
+
+   /* Upload CS driver params (num_workgroups, local_size, etc.) if requested by ir3. */
+   const struct ir3_const_state *cs = ir3_const_state(v);
+   if (ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS, v->constlen)) {
+      struct ir3_driver_params_cs dp = {
+         .num_work_groups_x = gx,
+         .num_work_groups_y = gy,
+         .num_work_groups_z = gz,
+         .work_dim = 3u,
+         .local_group_size_x = pipe->local_size[0],
+         .local_group_size_y = pipe->local_size[1],
+         .local_group_size_z = pipe->local_size[2],
+      };
+      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      uint32_t sz_dwords = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u;
+      a510_emit_cs_load_state_const(&cmd->ib, off, (const uint32_t *)&dp,
+                                    MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
+   }
+
+   /* Upload SSBO descriptors (fd5_emit.c emit_ssbos: SB4_CS_SSBO ST4_CONSTANTS + ST4_UBO). */
+   struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
+   if (pl && pl->num_ssbos > 0u) {
+      uint64_t ssbo_iova[A510_MAX_SSBOS] = { 0 };
+      uint32_t ssbo_size[A510_MAX_SSBOS] = { 0 };
+      for (uint32_t s = 0u; s < pl->set_count; ++s) {
+         struct a510_descriptor_set *ds = cmd->sets[s];
+         if (!ds)
+            continue;
+         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
+            int8_t slot = pl->ssbo_slot[s][b];
+            if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
+               ssbo_iova[slot] = ds->entries[b].iova;
+               ssbo_size[slot] = (uint32_t)MIN2(ds->entries[b].range, 0xFFFFFFFFull);
+            }
+         }
+      }
+
+      uint32_t count = pl->num_ssbos;
+      a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + 2u * count);
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
+                             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
+                             CP_LOAD_STATE4_0_NUM_UNIT(count));
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+                             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u));
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+      for (uint32_t i = 0u; i < count; ++i) {
+         a510_ib_push(&cmd->ib, A5XX_SSBO_1_0_WIDTH(ssbo_size[i] & 0xFFFFu));
+         a510_ib_push(&cmd->ib, A5XX_SSBO_1_1_HEIGHT(ssbo_size[i] >> 16));
+      }
+
+      a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + 2u * count);
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
+                             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
+                             CP_LOAD_STATE4_0_NUM_UNIT(count));
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
+                             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u));
+      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+      for (uint32_t i = 0u; i < count; ++i) {
+         a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] & 0xFFFFFFFFull));
+         a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] >> 32));
+      }
+   }
+
+   a510_ib_pkt4(&cmd->ib, REG_A5XX_TPL1_CS_TEX_COUNT, 1u);
+   a510_ib_push(&cmd->ib, 0u);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdDispatchBase(VkCommandBuffer commandBuffer,
+                     uint32_t baseGroupX,
+                     uint32_t baseGroupY,
+                     uint32_t baseGroupZ,
+                     uint32_t groupCountX,
+                     uint32_t groupCountY,
+                     uint32_t groupCountZ)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   (void)baseGroupX;
+   (void)baseGroupY;
+   (void)baseGroupZ;
+   if (!cmd->compute_pipeline || groupCountX == 0u || groupCountY == 0u || groupCountZ == 0u)
+      return;
+
+   a510_emit_compute_state_and_bindings(cmd, groupCountX, groupCountY, groupCountZ);
+
+   A510ComputeDispatchDesc ddesc = {
+      .work_dim = 3u,
+      .local_size = {
+         cmd->compute_pipeline->local_size[0],
+         cmd->compute_pipeline->local_size[1],
+         cmd->compute_pipeline->local_size[2],
+      },
+      .num_groups = { groupCountX, groupCountY, groupCountZ },
+   };
+   (void)a510_emit_compute_dispatch(&cmd->ib, &ddesc);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer, VkDeviceSize offset)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, _buffer);
+   if (!cmd->compute_pipeline)
+      return;
+
+   a510_emit_compute_state_and_bindings(cmd, 1u, 1u, 1u);
+
+   A510ComputeDispatchDesc ddesc = {
+      .work_dim = 3u,
+      .local_size = {
+         cmd->compute_pipeline->local_size[0],
+         cmd->compute_pipeline->local_size[1],
+         cmd->compute_pipeline->local_size[2],
+      },
+      .num_groups = { 1u, 1u, 1u },
+   };
+   (void)a510_emit_compute_dispatch_indirect(&cmd->ib, &ddesc, buf->iova + offset);
+}
+
+/* ---------- Queue Submission ---------- */
+
+VkResult
+a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+{
+   struct a510_queue *q = container_of(vk_queue, struct a510_queue, vk);
+   struct a510_device *dev = q->device;
+
+   /* Wait on any input wait syncs first. */
+   for (uint32_t i = 0u; i < submit->wait_count; ++i) {
+      VkResult wr = vk_sync_wait(&dev->vk, submit->waits[i].sync,
+                                 submit->waits[i].wait_value,
+                                 VK_SYNC_WAIT_COMPLETE, OS_TIMEOUT_INFINITE);
+      if (wr != VK_SUCCESS)
+         return wr;
+   }
+
+   A510KnlIbSlice slices[NativeAdrenoAbiMaxBuffers];
+   size_t slice_count = 0u;
+   for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
+      struct a510_cmd_buffer *cmd =
+         container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
+      if (cmd->has_ib && cmd->ib.count > 0u && slice_count < NativeAdrenoAbiMaxBuffers) {
+         slices[slice_count].bo = &cmd->ib_bo;
+         slices[slice_count].offset_bytes = 0u;
+         slices[slice_count].size_bytes = cmd->ib.count * 4u;
+         slice_count++;
+      }
+   }
+
+   uint64_t fence = 0u;
+   if (slice_count > 0u) {
+      simple_mtx_lock(&dev->submit_mtx);
+      int rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
+      if (rc == 0 && fence > dev->last_submitted_fence)
+         dev->last_submitted_fence = fence;
+      simple_mtx_unlock(&dev->submit_mtx);
+      if (rc != 0)
+         return vk_queue_set_lost(&q->vk, "a510_knl_submit_ibs failed: %d", rc);
+   }
+
+   for (uint32_t i = 0u; i < submit->signal_count; ++i) {
+      struct vk_sync *s = submit->signals[i].sync;
+      if (s->type == &a510_sync_type) {
+         struct a510_sync *as = container_of(s, struct a510_sync, base);
+         as->fence = fence;
+         as->signaled = (fence == 0u);
+      } else {
+         if (fence)
+            (void)a510_knl_wait_fence(&dev->knl, fence, 5000000000ull);
+         (void)vk_sync_signal(&dev->vk, s, submit->signals[i].signal_value);
+      }
+   }
+
+   return VK_SUCCESS;
+}
