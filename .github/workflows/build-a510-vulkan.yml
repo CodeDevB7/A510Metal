@@ -17,8 +17,9 @@ jobs:
 
       - name: Install Mesa cross-build dependencies
         run: |
-          brew install meson ninja bison flex glslang
-          python3 -m pip install --user --break-system-packages mako pyyaml
+          brew install ninja bison flex glslang
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q meson mako pyyaml packaging
 
       - name: Sparse checkout pinned Mesa (85fda3b3)
         run: |
@@ -96,7 +97,7 @@ jobs:
           AR=$(xcrun --sdk iphoneos --find ar)
           STRIP=$(xcrun --sdk iphoneos --find strip)
           BISON_PREFIX=$(brew --prefix bison)
-          export PATH="$BISON_PREFIX/bin:$HOME/Library/Python/3.13/bin:$HOME/Library/Python/3.12/bin:$PATH"
+          export PATH="$RUNNER_TEMP/venv/bin:$BISON_PREFIX/bin:$PATH"
 
           cat > "$RUNNER_TEMP/ios17.cross" << EOF
           [binaries]
