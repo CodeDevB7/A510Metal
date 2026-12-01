@@ -12,6 +12,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+
 #include "../kernel/NativeAdrenoABI_v2.h"
 #include "../kernel/NativeAdrenoA510PM4.h"
 #include "A510SmokeShaders.h"
@@ -160,7 +163,6 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     LOAD_DEV(vkDestroyPipeline); LOAD_DEV(vkCreateDescriptorPool); LOAD_DEV(vkDestroyDescriptorPool);
     LOAD_DEV(vkAllocateDescriptorSets); LOAD_DEV(vkUpdateDescriptorSets); LOAD_DEV(vkCmdBindPipeline);
     LOAD_DEV(vkCmdBindDescriptorSets); LOAD_DEV(vkCmdPushConstants); LOAD_DEV(vkCmdDispatch);
-    LOAD_DEV(vkCmdPipelineBarrier);
 #undef LOAD_DEV
 
     VkQueue queue = VK_NULL_HANDLE;
@@ -313,5 +315,7 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     if (mc.conn) mc.close_fn(mc.conn);
     return (fill_good == 1024 && comp_good == 1024) ? 0 : 1;
 }
+
+#pragma clang diagnostic pop
 
 #endif
