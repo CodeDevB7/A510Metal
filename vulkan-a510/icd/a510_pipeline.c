@@ -25,7 +25,7 @@ a510_lower_vulkan_intrinsics_cb(nir_builder *b, nir_intrinsic_instr *intr, void 
    case nir_intrinsic_vulkan_resource_index: {
       uint32_t set = nir_intrinsic_desc_set(intr);
       uint32_t binding = nir_intrinsic_binding(intr);
-      VkDescriptorType dtype = nir_intrinsic_desc_type(intr);
+      VkDescriptorType dtype = (VkDescriptorType)nir_intrinsic_desc_type(intr);
       int slot = 0;
       if (ctx->layout && set < A510_MAX_SETS && binding < A510_MAX_BINDINGS_PER_SET) {
          if (dtype == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
@@ -102,11 +102,6 @@ a510_CreateComputePipelines(VkDevice _device,
          .phys_ssbo_addr_format = nir_address_format_64bit_global,
          .push_const_addr_format = nir_address_format_logical,
          .shared_addr_format = nir_address_format_32bit_offset,
-         .caps = {
-            .storage_16bit = false,
-            .subgroup_basic = true,
-            .variable_pointers = true,
-         },
       };
 
       nir_shader *nir = NULL;
