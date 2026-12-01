@@ -3,9 +3,25 @@
 
 #include <string.h>
 
-#include "a5xx.xml.h"
-#include "adreno_pm4.xml.h"
 #include "vk_alloc.h"
+
+/* Verified bit-for-bit against Mesa src/freedreno/registers/adreno/{a5xx,adreno_pm4}.xml */
+#define A510_REG_UCHE_CACHE_INVALIDATE_MIN  0x0e91u
+#define A510_REG_TPL1_CS_TEX_COUNT          0xe751u
+#define A510_CP_MEM_TO_MEM                  0x73u
+
+#define A510_SS4_DIRECT                     0u
+#define A510_SS4_INDIRECT                   2u
+#define A510_SB4_CS_SHADER                  0xdu
+#define A510_SB4_CS_SSBO                    0xfu
+#define A510_ST4_SHADER                     0u
+#define A510_ST4_CONSTANTS                  1u
+#define A510_ST4_UBO                        2u
+
+#define A510_LS4_0(dst_off, src, blk, num) \
+   (((dst_off) & 0x3FFFu) | (((src) & 0x3u) << 16) | (((blk) & 0xFu) << 18) | (((num) & 0x3FFu) << 22))
+#define A510_SSBO_1_0_WIDTH(w)              (((uint32_t)(w) & 0xFFFFu) << 16)
+#define A510_SSBO_1_1_HEIGHT(h)             ((uint32_t)(h) & 0xFFFFu)
 
 static void
 a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
@@ -93,7 +109,7 @@ a510_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    /* Flush UCHE + wait for idle at end of command buffer so host sees all writes. */
-   a510_ib_pkt4(&cmd->ib, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5u);
+   a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
@@ -147,7 +163,7 @@ a510_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
       uint64_t dwords = reg->size / 4u;
       for (uint64_t i = 0u; i < dwords; ++i) {
          /* A5xx CP_MEM_TO_MEM (0x73): 1 dword copy per packet. */
-         a510_ib_pkt7(&cmd->ib, CP_MEM_TO_MEM, 5u);
+         a510_ib_pkt7(&cmd->ib, A510_CP_MEM_TO_MEM, 5u);
          a510_ib_push(&cmd->ib, 0u);
          a510_ib_push(&cmd->ib, (uint32_t)((daddr + i * 4u) & 0xFFFFFFFFull));
          a510_ib_push(&cmd->ib, (uint32_t)((daddr + i * 4u) >> 32));
@@ -164,7 +180,7 @@ a510_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *
    (void)pDependencyInfo;
 
    a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
-   a510_ib_pkt4(&cmd->ib, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5u);
+   a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
@@ -240,13 +256,9 @@ a510_emit_cs_load_state_const(A510IbWriter *ib,
    if (aligned == 0u)
       return;
    a510_ib_pkt7(ib, A510_CP_LOAD_STATE4, 3u + aligned);
-   a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(dst_vec4) |
-                    CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
-                    CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
-                    CP_LOAD_STATE4_0_NUM_UNIT(aligned / 4u));
-   a510_ib_push(ib, CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u) |
-                    CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
-   a510_ib_push(ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+   a510_ib_push(ib, A510_LS4_0(dst_vec4, A510_SS4_DIRECT, A510_SB4_CS_SHADER, aligned / 4u));
+   a510_ib_push(ib, A510_ST4_CONSTANTS);
+   a510_ib_push(ib, 0u);
    for (uint32_t i = 0u; i < aligned; ++i)
       a510_ib_push(ib, (i < num_dwords) ? dwords[i] : 0u);
 }
@@ -280,12 +292,8 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       /* Preload shader instructions into SP instruction cache (fd5_emit_shader). */
       if (v->instrlen > 0u && v->instrlen <= 32u) {
          a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
-         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
-                                CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
-                                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
-                                CP_LOAD_STATE4_0_NUM_UNIT(v->instrlen));
-         a510_ib_push(&cmd->ib, ((uint32_t)(pipe->shader_bo.iova & 0xFFFFFFFFull)) |
-                                CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER));
+         a510_ib_push(&cmd->ib, A510_LS4_0(0u, A510_SS4_INDIRECT, A510_SB4_CS_SHADER, v->instrlen));
+         a510_ib_push(&cmd->ib, ((uint32_t)(pipe->shader_bo.iova & 0xFFFFFFFFull)) | A510_ST4_SHADER);
          a510_ib_push(&cmd->ib, (uint32_t)(pipe->shader_bo.iova >> 32));
       }
 
@@ -344,33 +352,25 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
 
       uint32_t count = pl->num_ssbos;
       a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + 2u * count);
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
-                             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
-                             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
-                             CP_LOAD_STATE4_0_NUM_UNIT(count));
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
-                             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u));
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+      a510_ib_push(&cmd->ib, A510_LS4_0(0u, A510_SS4_DIRECT, A510_SB4_CS_SSBO, count));
+      a510_ib_push(&cmd->ib, A510_ST4_CONSTANTS);
+      a510_ib_push(&cmd->ib, 0u);
       for (uint32_t i = 0u; i < count; ++i) {
-         a510_ib_push(&cmd->ib, A5XX_SSBO_1_0_WIDTH(ssbo_size[i] & 0xFFFFu));
-         a510_ib_push(&cmd->ib, A5XX_SSBO_1_1_HEIGHT(ssbo_size[i] >> 16));
+         a510_ib_push(&cmd->ib, A510_SSBO_1_0_WIDTH(ssbo_size[i] & 0xFFFFu));
+         a510_ib_push(&cmd->ib, A510_SSBO_1_1_HEIGHT(ssbo_size[i] >> 16));
       }
 
       a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + 2u * count);
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
-                             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
-                             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
-                             CP_LOAD_STATE4_0_NUM_UNIT(count));
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
-                             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u));
-      a510_ib_push(&cmd->ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0u));
+      a510_ib_push(&cmd->ib, A510_LS4_0(0u, A510_SS4_DIRECT, A510_SB4_CS_SSBO, count));
+      a510_ib_push(&cmd->ib, A510_ST4_UBO);
+      a510_ib_push(&cmd->ib, 0u);
       for (uint32_t i = 0u; i < count; ++i) {
          a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] & 0xFFFFFFFFull));
          a510_ib_push(&cmd->ib, (uint32_t)(ssbo_iova[i] >> 32));
       }
    }
 
-   a510_ib_pkt4(&cmd->ib, REG_A5XX_TPL1_CS_TEX_COUNT, 1u);
+   a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_CS_TEX_COUNT, 1u);
    a510_ib_push(&cmd->ib, 0u);
 }
 
