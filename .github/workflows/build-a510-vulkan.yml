@@ -13,6 +13,11 @@ on:
           - macos-26
           - macos-15
           - macos-14
+      skip_ios:
+        description: 'Skip macOS build-ios17 job (run Linux IR3 inspection only)'
+        required: false
+        default: false
+        type: boolean
   push:
     paths:
       - 'vulkan-a510/**'
@@ -29,7 +34,7 @@ jobs:
       - name: Install Mesa host build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build bison flex glslang-tools python3-mako python3-yaml meson
+          sudo apt-get install -y -qq ninja-build bison flex glslang-tools python3-mako python3-yaml meson llvm spirv-tools
 
       - name: Sparse checkout pinned Mesa (85fda3b3)
         run: |
@@ -88,7 +93,86 @@ jobs:
           SPVS+=("$RUNNER_TEMP/spv/smoke_tri.vert.spv" "$RUNNER_TEMP/spv/smoke_tri.frag.spv")
           "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${SPVS[@]}"
 
+      - name: Compile metal2vulkan runtime_examples shaders for A510 and inspect SPIR-V & IR3
+        run: |
+          set -euo pipefail
+          M2V="$RUNNER_TEMP/m2v-inspect"
+          TOOL="$RUNNER_TEMP/m2v-dump"
+          OUT="$RUNNER_TEMP/mesa-a510-host"
+          mkdir -p "$M2V" "$TOOL/src" "$RUNNER_TEMP/m2v-spv"
+          git -C "$M2V" init -q
+          git -C "$M2V" remote add origin https://github.com/steelbrain/metal2vulkan.git
+          git -C "$M2V" fetch --depth 1 --filter=blob:none origin 963f0e64f103d2e682cd0cc454a8fe50f52c8cbb
+          git -C "$M2V" checkout -q FETCH_HEAD
+          llvm-as -o "$TOOL/runtime_examples.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"
+          cat > "$TOOL/Cargo.toml" << EOF
+          [package]
+          name = "m2v-dump"
+          version = "0.1.0"
+          edition = "2024"
+          [workspace]
+          [dependencies]
+          metal2vulkan = { path = "$M2V/crates/metal2vulkan" }
+          EOF
+          cat > "$TOOL/src/main.rs" << 'RS'
+          use metal2vulkan::device::{ApiVersion, Device, DeviceDescription, DevicePolicy, VkFeature};
+          use metal2vulkan::library::Library;
+          use metal2vulkan::metal::PixelFormat;
+          use metal2vulkan::pipeline::{ColorAttachmentDescriptor, ComputePipelineDescriptor, FunctionDescriptor, RenderPipelineDescriptor, StageSource};
+          use metal2vulkan::Budget;
+          use std::fs;
+          fn write_spv(path: &str, words: &[u32]) {
+              let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+              fs::write(path, bytes).unwrap();
+          }
+          fn main() {
+              let mut desc = DeviceDescription::new(ApiVersion::V1_2);
+              for f in [
+                  VkFeature::IndependentBlend, VkFeature::FragmentStoresAndAtomics,
+                  VkFeature::VertexPipelineStoresAndAtomics, VkFeature::ShaderStorageImageExtendedFormats,
+                  VkFeature::SamplerAnisotropy, VkFeature::UniformBufferStandardLayout, VkFeature::ScalarBlockLayout,
+              ] { desc.features.insert(f); }
+              let dev = Device::new(desc, DevicePolicy::default()).expect("dev");
+              let air = fs::read(std::env::args().nth(1).unwrap()).unwrap();
+              let outdir = std::env::args().nth(2).unwrap();
+              let lib = Library::from_air(&air).expect("air");
+              let f_scale = lib.function("scale_and_offset").unwrap();
+              let cdesc = ComputePipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(f_scale)));
+              let cp = dev.compile_compute_pipeline(&cdesc, &Budget::default()).expect("cp");
+              println!("=== COMPUTE scale_and_offset ===");
+              println!("entry={} spec={:?}", cp.stage.entry_point, cp.stage.specialization);
+              println!("layout={:#?}", cp.layout);
+              let p_c = format!("{outdir}/m2v_scale.comp.spv");
+              write_spv(&p_c, &cp.stage.spirv);
+              println!("SPV_ARG={p_c}:{}", cp.stage.entry_point);
+
+              let f_vs = lib.function("colored_vertex").unwrap();
+              let f_fs = lib.function("colored_fragment").unwrap();
+              let mut rdesc = RenderPipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(f_vs)));
+              rdesc.fragment = Some(StageSource::Function(FunctionDescriptor::new(f_fs)));
+              rdesc.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
+              let rp = dev.compile_render_pipeline(&rdesc, &Budget::default()).expect("rp");
+              println!("=== RENDER colored_vertex + colored_fragment ===");
+              println!("layout={:#?}", rp.layout);
+              for (i, st) in rp.stages.iter().enumerate() {
+                  let ext = if i == 0 { "vert" } else { "frag" };
+                  let p = format!("{outdir}/m2v_colored.{ext}.spv");
+                  write_spv(&p, &st.spirv);
+                  println!("stage[{i}] {:?} entry={} spec={:?}", st.stage, st.entry_point, st.specialization);
+                  println!("SPV_ARG={p}:{}", st.entry_point);
+              }
+          }
+          RS
+          cargo run --manifest-path "$TOOL/Cargo.toml" -- "$TOOL/runtime_examples.air" "$RUNNER_TEMP/m2v-spv" | tee "$TOOL/dump.txt"
+          for spv in "$RUNNER_TEMP/m2v-spv"/*.spv; do
+            echo "===== SPIR-V DISASM: $spv ====="
+            spirv-dis "$spv" | head -n 180
+          done
+          ARGS=($(grep '^SPV_ARG=' "$TOOL/dump.txt" | cut -d= -f2))
+          "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${ARGS[@]}"
+
   build-ios17:
+    if: github.event_name != 'workflow_dispatch' || inputs.skip_ios != true
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout A510Metal

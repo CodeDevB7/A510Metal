@@ -25,7 +25,8 @@ lower_vk_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    b->cursor = nir_before_instr(&intr->instr);
    switch (intr->intrinsic) {
    case nir_intrinsic_vulkan_resource_index: {
-      nir_def *idx = intr->src[0].ssa;
+      uint32_t binding = nir_intrinsic_binding(intr);
+      nir_def *idx = nir_iadd_imm(b, intr->src[0].ssa, binding);
       if (intr->def.num_components == 1) {
          nir_def_replace(&intr->def, idx);
       } else {
@@ -73,8 +74,18 @@ lower_vk_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 }
 
 static int
-inspect_spv(struct ir3_compiler *compiler, const char *path)
+inspect_spv(struct ir3_compiler *compiler, const char *arg)
 {
+   char path[512];
+   const char *entry = "main";
+   const char *colon = strchr(arg, ':');
+   if (colon && (size_t)(colon - arg) < sizeof(path)) {
+      memcpy(path, arg, (size_t)(colon - arg));
+      path[colon - arg] = '\0';
+      entry = colon + 1;
+   } else {
+      snprintf(path, sizeof(path), "%s", arg);
+   }
    FILE *f = fopen(path, "rb");
    if (!f) {
       fprintf(stderr, "ERROR: cannot open %s\n", path);
@@ -107,7 +118,7 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
       stage = MESA_SHADER_FRAGMENT;
 
    nir_shader *nir = spirv_to_nir(words, (size_t)sz / 4u, NULL,
-                                  stage, "main",
+                                  stage, entry,
                                   &spirv_opts, ir3_get_compiler_options(compiler));
    free(words);
    if (!nir) {
@@ -116,12 +127,17 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
    }
 
    printf("\n============================================================\n");
-   printf("SHADER: %s  stage=%d local_size=(%u,%u,%u)\n", path, (int)stage,
-          nir->info.workgroup_size[0], nir->info.workgroup_size[1], nir->info.workgroup_size[2]);
+   printf("SHADER: %s  stage=%d local_size=(%u,%u,%u) var=%d\n", path, (int)stage,
+          nir->info.workgroup_size[0], nir->info.workgroup_size[1], nir->info.workgroup_size[2],
+          nir->info.workgroup_size_variable);
    printf("============================================================\n");
 
-   if (stage == MESA_SHADER_COMPUTE)
+   if (strstr(path, "m2v_") != NULL) {
+      nir->info.num_ssbos = 8u;
+      nir->info.num_ubos = 4u;
+   } else if (stage == MESA_SHADER_COMPUTE) {
       nir->info.num_ssbos = 1u;
+   }
    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
    NIR_PASS(_, nir, nir_split_var_copies);
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
@@ -147,8 +163,8 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
    printf("--- NIR after ir3_finalize_nir ---\n");
    nir_print_shader(nir, stdout);
 
-   bool has_pc = (strstr(path, "pc") != NULL || strstr(path, "fill") != NULL);
-   uint32_t push_vec4s = has_pc ? compiler->const_upload_unit : 0u;
+   bool has_pc = (strstr(path, "pc") != NULL || strstr(path, "fill") != NULL || strstr(path, "m2v_") != NULL);
+   uint32_t push_vec4s = has_pc ? (strstr(path, "m2v_") != NULL ? 8u : compiler->const_upload_unit) : 0u;
    struct ir3_shader_options sopts = {
       .api_wavesize = IR3_SINGLE_OR_DOUBLE,
       .real_wavesize = IR3_SINGLE_OR_DOUBLE,
@@ -178,22 +194,24 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
    printf("instrlen=%u size=%uB constlen=%u max_reg=%d max_half_reg=%d dbl=%d has_ssbo=%d branchstack=%u\n",
           v->instrlen, v->info.size, v->constlen, v->info.max_reg, v->info.max_half_reg,
           v->info.double_threadsize, v->has_ssbo, ir3_shader_branchstack_hw(v));
-   printf("local_id_regid=0x%x wgid_regid=0x%x imm_count=%u max_const_off=%u dp_off=%u dp_sz=%u\n",
+   printf("local_id_regid=0x%x wgid_regid=0x%x imm_count=%u max_const_off=%u dp_off=%u dp_sz=%u ubo_ptrs_off=%u ubo_ranges=%u\n",
           lid, wgid, v->imm_state.count, cs->allocs.max_const_offset_vec4,
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4,
-          cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4);
+          cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4,
+          cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4,
+          cs->ubo_state.num_enabled);
+   for (unsigned r = 0; r < cs->ubo_state.num_enabled; ++r) {
+      const struct ir3_ubo_range *ur = &cs->ubo_state.range[r];
+      printf("  ubo_range[%u]: blk=%u off=%uB (c%u.x) [%u..%u)\n",
+             r, ur->ubo.block, ur->offset, ur->offset / 16u, ur->start, ur->end);
+   }
    if (stage == MESA_SHADER_VERTEX) {
-      printf("VS pos_regid=0x%x vtxid0_regid=0x%x vtxid_regid=0x%x inst_regid=0x%x consts_ubo=%d cdata_sz=%u ubo_ranges=%u\n",
+      printf("VS pos_regid=0x%x vtxid0_regid=0x%x vtxid_regid=0x%x inst_regid=0x%x consts_ubo=%d cdata_sz=%u\n",
              ir3_find_output_regid(v, VARYING_SLOT_POS),
              ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE),
              ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID),
              ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID),
-             cs->consts_ubo.idx, v->constant_data_size, cs->ubo_state.num_enabled);
-      for (unsigned r = 0; r < cs->ubo_state.num_enabled; ++r) {
-         const struct ir3_ubo_range *ur = &cs->ubo_state.range[r];
-         printf("  ubo_range[%u]: blk=%u off=%uB (c%u.x) [%u..%u)\n",
-                r, ur->ubo.block, ur->offset, ur->offset / 16u, ur->start, ur->end);
-      }
+             cs->consts_ubo.idx, v->constant_data_size);
    } else if (stage == MESA_SHADER_FRAGMENT) {
       printf("FS color0_regid=0x%x color_mrt=%d total_in=%u\n",
              ir3_find_output_regid(v, FRAG_RESULT_DATA0), v->color0_mrt, v->total_in);
