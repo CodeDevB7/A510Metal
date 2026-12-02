@@ -183,11 +183,17 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4,
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4);
    if (stage == MESA_SHADER_VERTEX) {
-      printf("VS pos_regid=0x%x vtxid0_regid=0x%x vtxid_regid=0x%x inst_regid=0x%x\n",
+      printf("VS pos_regid=0x%x vtxid0_regid=0x%x vtxid_regid=0x%x inst_regid=0x%x consts_ubo=%d cdata_sz=%u ubo_ranges=%u\n",
              ir3_find_output_regid(v, VARYING_SLOT_POS),
              ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE),
              ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID),
-             ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID));
+             ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID),
+             cs->consts_ubo.idx, v->constant_data_size, cs->ubo_state.num_enabled);
+      for (unsigned r = 0; r < cs->ubo_state.num_enabled; ++r) {
+         const struct ir3_ubo_range *ur = &cs->ubo_state.range[r];
+         printf("  ubo_range[%u]: blk=%u off=%uB (c%u.x) [%u..%u)\n",
+                r, ur->ubo.block, ur->offset, ur->offset / 16u, ur->start, ur->end);
+      }
    } else if (stage == MESA_SHADER_FRAGMENT) {
       printf("FS color0_regid=0x%x color_mrt=%d total_in=%u\n",
              ir3_find_output_regid(v, FRAG_RESULT_DATA0), v->color0_mrt, v->total_in);

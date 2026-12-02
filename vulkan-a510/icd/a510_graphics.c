@@ -1607,11 +1607,32 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                                 const struct ir3_shader_variant *v,
                                 enum a4xx_state_block sb_shader,
                                 enum a4xx_state_block sb_ssbo,
-                                uint32_t push_dwords)
+                                uint32_t push_dwords,
+                                bool is_vs,
+                                uint32_t first_vertex,
+                                uint32_t first_instance,
+                                bool indexed)
 {
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : cmd->gfx_pipeline->layout;
    const struct ir3_const_state *cs = ir3_const_state(v);
+
+   /* Gather bound UBO addresses/CPU pointers */
+   uint64_t ubo_iova[A510_MAX_UBOS] = { 0 };
+   void *ubo_cpu[A510_MAX_UBOS] = { 0 };
+   if (pl && pl->num_ubos > 0u) {
+      for (uint32_t s = 0u; s < pl->set_count; ++s) {
+         struct a510_descriptor_set *ds = cmd->gfx_sets[s];
+         if (!ds) continue;
+         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
+            int8_t slot = pl->ubo_slot[s][b];
+            if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
+               ubo_iova[slot] = ds->entries[b].iova;
+               ubo_cpu[slot] = ds->entries[b].cpu_ptr;
+            }
+         }
+      }
+   }
 
    /* SSBO descriptors (if any) */
    if (pl && pl->num_ssbos > 0u) {
@@ -1648,28 +1669,70 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          a510_ib_addr(ib, ssbo_iova[i]);
    }
 
-   /* UBO base pointers (if any) */
-   if (pl && pl->num_ubos > 0u &&
-       ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
-      uint32_t ptrs[A510_MAX_UBOS * 2u] = { 0 };
-      for (uint32_t s = 0u; s < pl->set_count; ++s) {
-         struct a510_descriptor_set *ds = cmd->gfx_sets[s];
-         if (!ds) continue;
-         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
-            int8_t slot = pl->ubo_slot[s][b];
-            if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
-               ptrs[slot * 2u] = (uint32_t)(ds->entries[b].iova & 0xFFFFFFFFull);
-               ptrs[slot * 2u + 1u] = (uint32_t)(ds->entries[b].iova >> 32);
-            }
-         }
-      }
-      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4;
-      a510_emit_stage_consts(ib, sb_shader, off, ptrs, pl->num_ubos * 2u);
-   }
-
    /* Push constants */
    if (push_dwords > 0u) {
       a510_emit_stage_consts(ib, sb_shader, 0u, (const uint32_t *)cmd->push_consts, push_dwords);
+   }
+
+   /* VS Driver params (draw_id, vtxid_base = firstVertex, instid_base = firstInstance) */
+   if (is_vs && ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS, v->constlen)) {
+      struct ir3_driver_params_vs dp = {
+         .draw_id = 0u,
+         .vtxid_base = first_vertex,
+         .instid_base = first_instance,
+         .vtxcnt_max = 0u,
+         .is_indexed_draw = indexed ? ~0u : 0u,
+      };
+      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      uint32_t sz_dwords = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u;
+      a510_emit_stage_consts(ib, sb_shader, off, (const uint32_t *)&dp,
+                             MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
+   }
+
+   /* Lowered UBO ranges & shader constant_data (e.g. const arrays in VS/FS!) */
+   for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
+      const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
+      uint32_t dst_vec4 = r->offset / 16u;
+      uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
+      if (bytes == 0u)
+         continue;
+      if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) {
+         if (v->constant_data && r->start < v->constant_data_size) {
+            uint32_t avail = MIN2(bytes, v->constant_data_size - r->start);
+            a510_emit_stage_consts(ib, sb_shader, dst_vec4,
+                                   (const uint32_t *)((const uint8_t *)v->constant_data + r->start),
+                                   DIV_ROUND_UP(avail, 4u));
+         }
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
+         if (ubo_cpu[r->ubo.block]) {
+            a510_emit_stage_consts(ib, sb_shader, dst_vec4,
+                                   (const uint32_t *)((const uint8_t *)ubo_cpu[r->ubo.block] + r->start),
+                                   DIV_ROUND_UP(bytes, 4u));
+         } else {
+            uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
+            uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
+            a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u);
+            a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(dst_vec4) |
+                             CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                             CP_LOAD_STATE4_0_STATE_BLOCK(sb_shader) |
+                             CP_LOAD_STATE4_0_NUM_UNIT(units));
+            a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+                             CP_LOAD_STATE4_1_EXT_SRC_ADDR((uint32_t)(src_addr & 0xFFFFFFFFull)));
+            a510_ib_push(ib, (uint32_t)(src_addr >> 32));
+         }
+      }
+   }
+
+   /* UBO base pointers (for dynamic/non-lowered UBO loads) */
+   if (pl && pl->num_ubos > 0u &&
+       ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
+      uint32_t ptrs[A510_MAX_UBOS * 2u] = { 0 };
+      for (uint32_t u = 0u; u < pl->num_ubos; ++u) {
+         ptrs[u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
+         ptrs[u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
+      }
+      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4;
+      a510_emit_stage_consts(ib, sb_shader, off, ptrs, pl->num_ubos * 2u);
    }
 
    /* IR3 immediate constants */
@@ -1680,7 +1743,10 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
 }
 
 static void
-a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd, bool indexed)
+a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
+                              bool indexed,
+                              uint32_t first_vertex,
+                              uint32_t first_instance)
 {
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline *pipe = cmd->gfx_pipeline;
@@ -1834,8 +1900,10 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd, bool indexed)
    a510_emit_vertex_inputs(cmd);
    a510_emit_gfx_textures(cmd, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
    a510_emit_gfx_textures(cmd, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO, pipe->vs_push_dwords);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO, pipe->fs_push_dwords);
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO,
+                                   pipe->vs_push_dwords, true, first_vertex, first_instance, indexed);
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO,
+                                   pipe->fs_push_dwords, false, 0u, 0u, false);
 }
 
 static uint32_t
@@ -1858,7 +1926,7 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || vertexCount == 0u || instanceCount == 0u)
       return;
 
-   a510_emit_graphics_draw_state(cmd, false);
+   a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);
@@ -1890,7 +1958,7 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || !cmd->index_buffer || indexCount == 0u || instanceCount == 0u)
       return;
 
-   a510_emit_graphics_draw_state(cmd, true);
+   a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
 
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
    enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)
