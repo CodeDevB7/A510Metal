@@ -1630,8 +1630,12 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ubo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
-               ubo_iova[slot] = ds->entries[b].iova + dyn;
-               ubo_cpu[slot] = ds->entries[b].cpu_ptr ? ((uint8_t *)ds->entries[b].cpu_ptr + dyn) : NULL;
+               const struct a510_descriptor_entry *e = &ds->entries[b];
+               ubo_iova[slot] = e->iova + dyn;
+               void *base_cpu = e->cpu_ptr;
+               if (!base_cpu && e->buffer && e->buffer->mem && e->buffer->mem->mapped)
+                  base_cpu = (uint8_t *)e->buffer->mem->mapped + e->buffer->mem_offset + e->buf_offset;
+               ubo_cpu[slot] = base_cpu ? ((uint8_t *)base_cpu + dyn) : NULL;
             }
          }
       }
@@ -1648,8 +1652,12 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ssbo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
-               ssbo_iova[slot] = ds->entries[b].iova + dyn;
-               uint64_t rng = ds->entries[b].range > dyn ? (ds->entries[b].range - dyn) : 0ull;
+               const struct a510_descriptor_entry *e = &ds->entries[b];
+               ssbo_iova[slot] = e->iova + dyn;
+               /* Vulkan spec: dynamic offset shifts window; explicit range is NOT reduced by dyn! */
+               uint64_t rng = e->whole_size
+                                 ? (e->range > dyn ? (e->range - dyn) : 0ull)
+                                 : e->range;
                ssbo_size[slot] = (uint32_t)MIN2(rng, 0xFFFFFFFFull);
             }
          }
@@ -1674,9 +1682,16 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          a510_ib_addr(ib, ssbo_iova[i]);
    }
 
-   /* Push constants */
+   /* Merge ALL stage constants into one flat buffer so A510's 4-vec4 upload unit never clobbers
+    * adjacent allocations (push constants, driver params, UBO ranges, UBO ptrs, immediates). */
+   uint32_t cbuf[1024];
+   memset(cbuf, 0, sizeof(cbuf));
+   uint32_t max_dw = 0u;
+
    if (push_dwords > 0u) {
-      a510_emit_stage_consts(ib, sb_shader, 0u, (const uint32_t *)cmd->push_consts, push_dwords);
+      uint32_t n = MIN2(push_dwords, 1024u);
+      memcpy(cbuf, cmd->push_consts, n * 4u);
+      if (n > max_dw) max_dw = n;
    }
 
    /* VS Driver params (draw_id, vtxid_base = firstVertex, instid_base = firstInstance) */
@@ -1688,62 +1703,79 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          .vtxcnt_max = 0u,
          .is_indexed_draw = indexed ? ~0u : 0u,
       };
-      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
-      uint32_t sz_dwords = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u;
-      a510_emit_stage_consts(ib, sb_shader, off, (const uint32_t *)&dp,
-                             MIN2(sz_dwords, (uint32_t)(sizeof(dp) / 4u)));
+      uint32_t base = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4u;
+      uint32_t n = MIN2(cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u,
+                        (uint32_t)(sizeof(dp) / 4u));
+      if (base + n <= 1024u) {
+         memcpy(&cbuf[base], &dp, n * 4u);
+         if (base + n > max_dw) max_dw = base + n;
+      }
    }
 
-   /* Lowered UBO ranges & shader constant_data (e.g. const arrays in VS/FS!) */
+   /* Lowered UBO ranges & shader constant_data */
    for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
       const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
-      uint32_t dst_vec4 = r->offset / 16u;
+      uint32_t base = (r->offset / 16u) * 4u;
       uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
-      if (bytes == 0u)
-         continue;
+      if (bytes == 0u || base >= 1024u) continue;
       if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) {
          if (v->constant_data && r->start < v->constant_data_size) {
             uint32_t avail = MIN2(bytes, v->constant_data_size - r->start);
-            a510_emit_stage_consts(ib, sb_shader, dst_vec4,
-                                   (const uint32_t *)((const uint8_t *)v->constant_data + r->start),
-                                   DIV_ROUND_UP(avail, 4u));
+            uint32_t dw = MIN2(DIV_ROUND_UP(avail, 4u), 1024u - base);
+            memcpy(&cbuf[base], (const uint8_t *)v->constant_data + r->start, MIN2(avail, dw * 4u));
+            if (base + dw > max_dw) max_dw = base + dw;
          }
-      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
-         if (ubo_cpu[r->ubo.block]) {
-            a510_emit_stage_consts(ib, sb_shader, dst_vec4,
-                                   (const uint32_t *)((const uint8_t *)ubo_cpu[r->ubo.block] + r->start),
-                                   DIV_ROUND_UP(bytes, 4u));
-         } else {
-            uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
-            uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
-            a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u);
-            a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(dst_vec4) |
-                             CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
-                             CP_LOAD_STATE4_0_STATE_BLOCK(sb_shader) |
-                             CP_LOAD_STATE4_0_NUM_UNIT(units));
-            a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
-                             CP_LOAD_STATE4_1_EXT_SRC_ADDR((uint32_t)(src_addr & 0xFFFFFFFFull)));
-            a510_ib_push(ib, (uint32_t)(src_addr >> 32));
-         }
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && ubo_cpu[r->ubo.block]) {
+         uint32_t dw = MIN2(DIV_ROUND_UP(bytes, 4u), 1024u - base);
+         memcpy(&cbuf[base], (const uint8_t *)ubo_cpu[r->ubo.block] + r->start, MIN2(bytes, dw * 4u));
+         if (base + dw > max_dw) max_dw = base + dw;
       }
    }
 
    /* UBO base pointers (for dynamic/non-lowered UBO loads) */
    if (pl && pl->num_ubos > 0u &&
        ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
-      uint32_t ptrs[A510_MAX_UBOS * 2u] = { 0 };
-      for (uint32_t u = 0u; u < pl->num_ubos; ++u) {
-         ptrs[u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
-         ptrs[u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
+      uint32_t base = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4 * 4u;
+      for (uint32_t u = 0u; u < pl->num_ubos && base + u * 2u + 2u <= 1024u; ++u) {
+         cbuf[base + u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
+         cbuf[base + u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
       }
-      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4;
-      a510_emit_stage_consts(ib, sb_shader, off, ptrs, pl->num_ubos * 2u);
+      if (base + pl->num_ubos * 2u > max_dw) max_dw = MIN2(base + pl->num_ubos * 2u, 1024u);
    }
 
    /* IR3 immediate constants */
    if (v->imm_state.count > 0u) {
-      uint32_t off = cs->allocs.max_const_offset_vec4;
-      a510_emit_stage_consts(ib, sb_shader, off, v->imm_state.values, v->imm_state.count);
+      uint32_t base = cs->allocs.max_const_offset_vec4 * 4u;
+      uint32_t n = MIN2(v->imm_state.count, 1024u - MIN2(base, 1024u));
+      if (n > 0u) {
+         memcpy(&cbuf[base], v->imm_state.values, n * 4u);
+         if (base + n > max_dw) max_dw = base + n;
+      }
+   }
+
+   if (max_dw > 0u) {
+      a510_emit_stage_consts(ib, sb_shader, 0u, cbuf, max_dw);
+   }
+
+   /* Fallback GPU-side indirect load for any non-CPU-mapped UBO range */
+   for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
+      const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
+      uint32_t dst_vec4 = r->offset / 16u;
+      uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
+      if (bytes == 0u) continue;
+      if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) continue;
+      if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && !ubo_cpu[r->ubo.block]) {
+         uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
+         uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
+         a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u);
+         a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(dst_vec4) |
+                          CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                          CP_LOAD_STATE4_0_STATE_BLOCK(sb_shader) |
+                          CP_LOAD_STATE4_0_NUM_UNIT(units));
+         a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+                          CP_LOAD_STATE4_1_EXT_SRC_ADDR((uint32_t)(src_addr & 0xFFFFFFFFull)));
+         a510_ib_push(ib, (uint32_t)(src_addr >> 32));
+      }
    }
 }
 
@@ -1764,7 +1796,8 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    uint32_t nr_cbufs = rp ? rp->color_count : 0u;
    for (uint32_t i = 0u; i < nr_cbufs && i < 8u; ++i) {
       uint32_t att_idx = rp->color_attachments[i];
-      if (att_idx != VK_ATTACHMENT_UNUSED && fb && att_idx < fb->attachment_count && fb->attachments[att_idx])
+      if (att_idx != VK_ATTACHMENT_UNUSED &&
+          (!fb || (att_idx < fb->attachment_count && fb->attachments[att_idx])))
          rt_comp[i] = 0xfu;
    }
    a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_COMPONENTS, 1u);

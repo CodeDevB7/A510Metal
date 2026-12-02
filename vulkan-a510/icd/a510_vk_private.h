@@ -248,8 +248,11 @@ struct a510_pipeline_layout {
 
 struct a510_descriptor_entry {
    VkDescriptorType type;
+   struct a510_buffer *buffer;
+   uint64_t buf_offset;
    uint64_t iova;
    uint64_t range;
+   bool whole_size;
    void *cpu_ptr;
    struct a510_image_view *image_view;
    struct a510_sampler *sampler;
