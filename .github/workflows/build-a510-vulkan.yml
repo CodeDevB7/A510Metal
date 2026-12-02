@@ -20,6 +20,71 @@ on:
       - '.github/workflows/build-a510-vulkan.yml'
 
 jobs:
+  inspect-ir3-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout A510Metal
+        uses: actions/checkout@v4
+
+      - name: Install Mesa host build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build bison flex glslang-tools python3-mako python3-yaml meson
+
+      - name: Sparse checkout pinned Mesa (85fda3b3)
+        run: |
+          mkdir -p "$RUNNER_TEMP/mesa"
+          cd "$RUNNER_TEMP/mesa"
+          git init -q
+          git remote add origin https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa
+          git sparse-checkout init --cone
+          git sparse-checkout set \
+            bin include build-support subprojects \
+            src/c11 src/compiler src/freedreno src/util src/vulkan \
+            src/getopt src/gtest src/loader src/mesa/main src/mesa/program \
+            src/android_stub src/amd/common src/amd/vulkan/bvh src/amd/vulkan/tools \
+            src/tool src/virtio/virtio-gpu src/gallium/include src/gallium/auxiliary \
+            src/gallium/frontends src/gallium/drivers/llvmpipe src/gbm
+          git fetch --depth 1 --filter=blob:none origin 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+          git checkout -q FETCH_HEAD
+
+      - name: Build a510_ir3_inspect and disassemble all smoke shaders for Adreno 510
+        run: |
+          set -euo pipefail
+          MESA="$RUNNER_TEMP/mesa"
+          OUT="$RUNNER_TEMP/mesa-a510-host"
+          mkdir -p "$MESA/src/freedreno/vulkan_a510/kernel"
+          cp -R vulkan-a510/* "$MESA/src/freedreno/vulkan_a510/"
+          cp kernel/NativeAdrenoABI_v2.h kernel/NativeAdrenoA510PM4.h "$MESA/src/freedreno/vulkan_a510/kernel/"
+          python3 - << 'PY'
+          from pathlib import Path
+          import os
+          mesa = Path(os.environ['RUNNER_TEMP']) / 'mesa'
+          for f in [mesa / 'src/freedreno/vulkan_a510/a510_knl.h',
+                    mesa / 'src/freedreno/vulkan_a510/a510_compute_pm4.c']:
+              f.write_text(f.read_text().replace('../kernel/', 'kernel/'))
+          p = mesa / 'src/freedreno/vulkan_a510/icd/a510_vk_private.h'
+          p.write_text(p.read_text().replace('../../kernel/', '../kernel/'))
+          fm = mesa / 'src/freedreno/meson.build'
+          fm.write_text(fm.read_text().replace("subdir('vulkan')", "subdir('vulkan_a510/icd')"))
+          PY
+          meson setup "$OUT" "$MESA" --wrap-mode=nodownload \
+            -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
+            -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dshared-glapi=disabled \
+            -Dxmlconfig=disabled -Dshader-cache=disabled -Dtools= -Dbuild-tests=false \
+            -Dvideo-codecs= -Dvulkan-layers= \
+            -Dlibunwind=disabled -Dlmsensors=disabled -Dvalgrind=disabled \
+            -Dexpat=disabled -Dzstd=disabled -Dbuildtype=release
+          ninja -C "$OUT" -j4 src/freedreno/vulkan_a510/icd/a510_ir3_inspect
+          mkdir -p "$RUNNER_TEMP/spv"
+          SPVS=()
+          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill; do
+            glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$RUNNER_TEMP/spv/${s}.spv"
+            SPVS+=("$RUNNER_TEMP/spv/${s}.spv")
+          done
+          "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${SPVS[@]}"
+
   build-ios17:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:

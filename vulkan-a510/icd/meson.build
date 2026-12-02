@@ -58,3 +58,27 @@ libvulkan_a510 = shared_library(
   link_depends : vulkan_icd_link_depends,
   install : true,
 )
+
+if host_machine.system() == 'linux'
+  executable(
+    'a510_ir3_inspect',
+    ['a510_ir3_inspect.c', freedreno_xml_header_files, sha1_h],
+    include_directories : [
+      inc_include,
+      inc_src,
+      inc_freedreno,
+      inc_compiler,
+      inc_gallium,
+      inc_gallium_aux,
+    ],
+    link_with : [libfreedreno_ir3],
+    dependencies : [
+      idep_libfreedreno_common,
+      dep_m,
+      dep_thread,
+      idep_nir,
+      idep_mesautil,
+    ],
+    c_args : [no_override_init_args, '-Wno-unused-parameter', '-Wno-unused-function'],
+  )
+endif
