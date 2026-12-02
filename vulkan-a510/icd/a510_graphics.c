@@ -1621,6 +1621,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
 
    /* Gather bound UBO addresses/CPU pointers */
    uint64_t ubo_iova[A510_MAX_UBOS] = { 0 };
+   uint64_t ubo_range[A510_MAX_UBOS] = { 0 };
    void *ubo_cpu[A510_MAX_UBOS] = { 0 };
    if (pl && pl->num_ubos > 0u) {
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
@@ -1632,6 +1633,9 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
                const struct a510_descriptor_entry *e = &ds->entries[b];
                ubo_iova[slot] = e->iova + dyn;
+               ubo_range[slot] = e->whole_size
+                                    ? (e->range > dyn ? (e->range - dyn) : 0ull)
+                                    : e->range;
                void *base_cpu = e->cpu_ptr;
                if (!base_cpu && e->buffer && e->buffer->mem && e->buffer->mem->mapped)
                   base_cpu = (uint8_t *)e->buffer->mem->mapped + e->buffer->mem_offset + e->buf_offset;
@@ -1726,8 +1730,11 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             if (base + dw > max_dw) max_dw = base + dw;
          }
       } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && ubo_cpu[r->ubo.block]) {
+         uint64_t max_avail = (ubo_range[r->ubo.block] > r->start) ? (ubo_range[r->ubo.block] - r->start) : 0ull;
+         uint32_t copy_bytes = (uint32_t)MIN2((uint64_t)bytes, max_avail);
          uint32_t dw = MIN2(DIV_ROUND_UP(bytes, 4u), 1024u - base);
-         memcpy(&cbuf[base], (const uint8_t *)ubo_cpu[r->ubo.block] + r->start, MIN2(bytes, dw * 4u));
+         if (copy_bytes > 0u)
+            memcpy(&cbuf[base], (const uint8_t *)ubo_cpu[r->ubo.block] + r->start, MIN2(copy_bytes, dw * 4u));
          if (base + dw > max_dw) max_dw = base + dw;
       }
    }

@@ -84,13 +84,14 @@ jobs:
           ninja -C "$OUT" -j4 src/freedreno/vulkan_a510/icd/a510_ir3_inspect
           mkdir -p "$RUNNER_TEMP/spv"
           SPVS=()
-          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill; do
+          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill smoke_ldgb smoke_ubo; do
             glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$RUNNER_TEMP/spv/${s}.spv"
             SPVS+=("$RUNNER_TEMP/spv/${s}.spv")
           done
           glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.vert -o "$RUNNER_TEMP/spv/smoke_tri.vert.spv"
           glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.frag -o "$RUNNER_TEMP/spv/smoke_tri.frag.spv"
-          SPVS+=("$RUNNER_TEMP/spv/smoke_tri.vert.spv" "$RUNNER_TEMP/spv/smoke_tri.frag.spv")
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_vs_ssbo.vert -o "$RUNNER_TEMP/spv/smoke_vs_ssbo.vert.spv"
+          SPVS+=("$RUNNER_TEMP/spv/smoke_tri.vert.spv" "$RUNNER_TEMP/spv/smoke_tri.frag.spv" "$RUNNER_TEMP/spv/smoke_vs_ssbo.vert.spv")
           "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${SPVS[@]}"
 
       - name: Compile metal2vulkan runtime_examples shaders for A510 and inspect SPIR-V & IR3
@@ -403,11 +404,12 @@ jobs:
           mkdir -p "$BUNDLE"
 
           # 1. Compile smoke compute + Stage 2B 3D graphics shaders to SPIR-V C header
-          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill; do
+          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill smoke_ldgb smoke_ubo; do
             glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$STAGE/${s}.spv"
           done
           glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.vert -o "$STAGE/smoke_tri.vert.spv"
           glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.frag -o "$STAGE/smoke_tri.frag.spv"
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_vs_ssbo.vert -o "$STAGE/smoke_vs_ssbo.vert.spv"
           python3 - "$STAGE" "$STAGE/A510SmokeShaders.h" << 'PY'
           import struct, sys
           from pathlib import Path
@@ -420,8 +422,11 @@ jobs:
               ('smoke_lid.spv', 'kSpv_smoke_lid_comp'),
               ('smoke_wgid.spv', 'kSpv_smoke_wgid_comp'),
               ('smoke_fill.spv', 'kSpv_smoke_fill_comp'),
+              ('smoke_ldgb.spv', 'kSpv_smoke_ldgb_comp'),
+              ('smoke_ubo.spv', 'kSpv_smoke_ubo_comp'),
               ('smoke_tri.vert.spv', 'kSpv_smoke_tri_vert'),
               ('smoke_tri.frag.spv', 'kSpv_smoke_tri_frag'),
+              ('smoke_vs_ssbo.vert.spv', 'kSpv_smoke_vs_ssbo_vert'),
           ]
           for fname, sym in shaders:
               data = (stage / fname).read_bytes()

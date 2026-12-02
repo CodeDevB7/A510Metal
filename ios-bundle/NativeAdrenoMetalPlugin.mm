@@ -128,10 +128,23 @@ static void *a510_smoke_thread(void *varg) {
             }
             a510_mark(&g_m2v_mc, err_mark);
         } else {
-            uint16_t bad_bits = (uint16_t)(((st.compute_bad != 0) << 2) |
-                                           ((st.render_bad != 0) << 1) |
-                                           (st.import_bad != 0));
-            a510_mark(&g_m2v_mc, (uint16_t)(0x65d0u | bad_bits));
+            /* Encode hardware primitive pass mask + exact mismatch buckets into yD<S><C><RI>:
+             * S: bit3=m2m, bit2=ldgb, bit1=ubo, bit0=vs_ssbo
+             * C: 0=ok, 1=<500, 2=999(all0), 3=1000, 4=other
+             * RI: (r_cat<<2)|i_cat where 0=ok, 1=quad_only(16/1024), 2=clear_only(48/3072), 3=all */
+            uint16_t s_nib = (uint16_t)(g_a510_smoke_diag_mask & 0xFu);
+            uint16_t c_nib = (st.compute_bad == 0u) ? 0u :
+                             (st.compute_bad == 999u) ? 2u :
+                             (st.compute_bad == 1000u) ? 3u :
+                             (st.compute_bad < 500u) ? 1u : 4u;
+            uint16_t r_cat = (st.render_bad == 0u) ? 0u :
+                             (st.render_bad == 16u) ? 1u :
+                             (st.render_bad == 48u) ? 2u : 3u;
+            uint16_t i_cat = (st.import_bad == 0u) ? 0u :
+                             (st.import_bad == 1024u) ? 1u :
+                             (st.import_bad == 3072u) ? 2u : 3u;
+            uint16_t diag = (uint16_t)(0xD000u | (s_nib << 8) | (c_nib << 4) | (r_cat << 2) | i_cat);
+            a510_mark(&g_m2v_mc, diag);
         }
 
         if (g_m2v_mc.conn && g_m2v_mc.close_fn) g_m2v_mc.close_fn(g_m2v_mc.conn);

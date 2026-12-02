@@ -67,7 +67,10 @@ static inline void a510_report_text(struct A510MarkerClient *mc, const char *tex
     (void)a510_tunnel_call(mc, NativeAdrenoMethodSetMetadata, &meta, sizeof(meta), NULL, 0u);
 }
 
+static uint32_t g_a510_smoke_diag_mask = 0u;
+
 static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const char *icd_path) {
+    g_a510_smoke_diag_mask = 0u;
     void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
     if (!iokit) return -1;
 
@@ -154,6 +157,7 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     LOAD_DEV(vkDestroyDevice); LOAD_DEV(vkGetDeviceQueue); LOAD_DEV(vkCreateCommandPool);
     LOAD_DEV(vkDestroyCommandPool); LOAD_DEV(vkAllocateCommandBuffers); LOAD_DEV(vkResetCommandBuffer);
     LOAD_DEV(vkBeginCommandBuffer); LOAD_DEV(vkEndCommandBuffer); LOAD_DEV(vkCmdFillBuffer);
+    LOAD_DEV(vkCmdCopyBuffer);
     LOAD_DEV(vkCreateBuffer); LOAD_DEV(vkDestroyBuffer); LOAD_DEV(vkGetBufferMemoryRequirements);
     LOAD_DEV(vkAllocateMemory); LOAD_DEV(vkFreeMemory); LOAD_DEV(vkBindBufferMemory);
     LOAD_DEV(vkMapMemory); LOAD_DEV(vkCreateFence); LOAD_DEV(vkDestroyFence);
@@ -634,6 +638,226 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
                 }
                 p_vkDestroyPipelineLayout(dev, gpl, NULL);
                 p_vkDestroyShaderModule(dev, vsmod, NULL);
+
+                /* ---- Test 2E/2F/2G/3B: Targeted hardware checks (M2M, ldgb, UBO, VS-SSBO) ---- */
+                {
+                    /* Allocate a second 4096B buffer (buf2) for src/out/UBO/VS-pos */
+                    VkBufferCreateInfo bci2 = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                    bci2.size = 4096;
+                    bci2.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+                    VkBuffer buf2 = VK_NULL_HANDLE;
+                    VkDeviceMemory mem2 = VK_NULL_HANDLE;
+                    void *map2 = NULL;
+                    if (p_vkCreateBuffer(dev, &bci2, NULL, &buf2) == VK_SUCCESS) {
+                        VkMemoryRequirements req2;
+                        p_vkGetBufferMemoryRequirements(dev, buf2, &req2);
+                        VkMemoryAllocateInfo mai2 = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                        mai2.allocationSize = req2.size;
+                        mai2.memoryTypeIndex = 0;
+                        p_vkAllocateMemory(dev, &mai2, NULL, &mem2);
+                        p_vkBindBufferMemory(dev, buf2, mem2, 0);
+                        p_vkMapMemory(dev, mem2, 0, 4096, 0, &map2);
+                    }
+                    volatile uint32_t *w2 = (volatile uint32_t *)map2;
+
+                    /* Test 2E: vkCmdCopyBuffer (CP_MEM_TO_MEM) 16 dwords buf -> buf2 */
+                    int m2m_ok = 0, ldgb_ok = 0, ubo_ok = 0, vs_ssbo_ok = 0;
+                    if (w2 && p_vkCmdCopyBuffer) {
+                        for (uint32_t i = 0; i < 16; ++i) { words[i] = 0x51000000u + i; w2[i] = 0xDEADBEEFu; }
+                        p_vkResetCommandBuffer(cmd, 0);
+                        p_vkBeginCommandBuffer(cmd, &cbi);
+                        VkBufferCopy bc = { 0, 0, 64 };
+                        p_vkCmdCopyBuffer(cmd, buf, buf2, 1, &bc);
+                        p_vkEndCommandBuffer(cmd);
+                        p_vkCreateFence(dev, &fci, NULL, &fence);
+                        p_vkQueueSubmit(queue, 1, &si, fence);
+                        p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                        p_vkDestroyFence(dev, fence, NULL);
+                        for (uint32_t i = 0; i < 16; ++i) m2m_ok += (w2[i] == 0x51000000u + i);
+                        if (m2m_ok == 16) g_a510_smoke_diag_mask |= 8u;
+                    }
+
+                    /* Test 2F & 2G: smoke_ldgb (SSBO read+write) and smoke_ubo (SSBO read+write + UBO) */
+                    if (w2) {
+                        VkDescriptorSetLayoutBinding bs[3] = {
+                            { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, NULL },
+                            { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+                            { 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+                        };
+                        VkDescriptorSetLayoutCreateInfo dslci3 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+                        dslci3.bindingCount = 3;
+                        dslci3.pBindings = bs;
+                        VkDescriptorSetLayout dsl3 = VK_NULL_HANDLE;
+                        p_vkCreateDescriptorSetLayout(dev, &dslci3, NULL, &dsl3);
+
+                        VkDescriptorPoolSize dps3[2] = {
+                            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 },
+                            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 },
+                        };
+                        VkDescriptorPoolCreateInfo dpci3 = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+                        dpci3.maxSets = 2;
+                        dpci3.poolSizeCount = 2;
+                        dpci3.pPoolSizes = dps3;
+                        VkDescriptorPool dpool3 = VK_NULL_HANDLE;
+                        p_vkCreateDescriptorPool(dev, &dpci3, NULL, &dpool3);
+
+                        VkDescriptorSetAllocateInfo dsai3 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+                        dsai3.descriptorPool = dpool3;
+                        dsai3.descriptorSetCount = 1;
+                        dsai3.pSetLayouts = &dsl3;
+                        VkDescriptorSet dset3 = VK_NULL_HANDLE;
+                        p_vkAllocateDescriptorSets(dev, &dsai3, &dset3);
+
+                        /* binding 0 = buf[0..256), binding 1 = buf2[0..256), binding 2 = buf[1024..1280) */
+                        VkDescriptorBufferInfo bi[3] = {
+                            { buf, 0, 256 },
+                            { buf2, 0, 256 },
+                            { buf, 1024, 256 },
+                        };
+                        VkWriteDescriptorSet ws[3] = {
+                            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, dset3, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[0], NULL },
+                            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, dset3, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[1], NULL },
+                            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, dset3, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, NULL, &bi[2], NULL },
+                        };
+                        p_vkUpdateDescriptorSets(dev, 3, ws, 0, NULL);
+
+                        VkPipelineLayoutCreateInfo plci3 = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                        plci3.setLayoutCount = 1;
+                        plci3.pSetLayouts = &dsl3;
+                        VkPipelineLayout pl3 = VK_NULL_HANDLE;
+                        p_vkCreatePipelineLayout(dev, &plci3, NULL, &pl3);
+
+                        /* Test 2F: smoke_ldgb */
+                        for (uint32_t i = 0; i < 16; ++i) { words[i] = 0x1000u + i; w2[i] = 0xDEADBEEFu; }
+                        VkShaderModuleCreateInfo lmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+                        lmci.codeSize = sizeof(kSpv_smoke_ldgb_comp);
+                        lmci.pCode = kSpv_smoke_ldgb_comp;
+                        VkShaderModule lmod = VK_NULL_HANDLE;
+                        if (p_vkCreateShaderModule(dev, &lmci, NULL, &lmod) == VK_SUCCESS) {
+                            VkComputePipelineCreateInfo lci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                            lci.stage = (VkPipelineShaderStageCreateInfo){
+                                VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
+                                VK_SHADER_STAGE_COMPUTE_BIT, lmod, "main", NULL
+                            };
+                            lci.layout = pl3;
+                            VkPipeline lpipe = VK_NULL_HANDLE;
+                            if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &lci, NULL, &lpipe) == VK_SUCCESS) {
+                                p_vkResetCommandBuffer(cmd, 0);
+                                p_vkBeginCommandBuffer(cmd, &cbi);
+                                p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lpipe);
+                                p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl3, 0, 1, &dset3, 0, NULL);
+                                p_vkCmdDispatch(cmd, 1, 1, 1);
+                                p_vkEndCommandBuffer(cmd);
+                                p_vkCreateFence(dev, &fci, NULL, &fence);
+                                p_vkQueueSubmit(queue, 1, &si, fence);
+                                p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                                p_vkDestroyFence(dev, fence, NULL);
+                                for (uint32_t i = 0; i < 16; ++i) ldgb_ok += (w2[i] == 0x1100u + i);
+                                if (ldgb_ok == 16) g_a510_smoke_diag_mask |= 4u;
+                                p_vkDestroyPipeline(dev, lpipe, NULL);
+                            }
+                            p_vkDestroyShaderModule(dev, lmod, NULL);
+                        }
+
+                        /* Test 2G: smoke_ubo */
+                        volatile float *f_in = (volatile float *)mapped;
+                        volatile float *f_out = (volatile float *)map2;
+                        volatile float *f_ubo = (volatile float *)((uint8_t *)mapped + 1024);
+                        for (uint32_t i = 0; i < 16; ++i) { f_in[i] = (float)i; w2[i] = 0xDEADBEEFu; }
+                        f_ubo[0] = 2.0f;
+                        VkShaderModuleCreateInfo umci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+                        umci.codeSize = sizeof(kSpv_smoke_ubo_comp);
+                        umci.pCode = kSpv_smoke_ubo_comp;
+                        VkShaderModule umod = VK_NULL_HANDLE;
+                        if (p_vkCreateShaderModule(dev, &umci, NULL, &umod) == VK_SUCCESS) {
+                            VkComputePipelineCreateInfo uci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                            uci.stage = (VkPipelineShaderStageCreateInfo){
+                                VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
+                                VK_SHADER_STAGE_COMPUTE_BIT, umod, "main", NULL
+                            };
+                            uci.layout = pl3;
+                            VkPipeline upipe = VK_NULL_HANDLE;
+                            if (p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &uci, NULL, &upipe) == VK_SUCCESS) {
+                                p_vkResetCommandBuffer(cmd, 0);
+                                p_vkBeginCommandBuffer(cmd, &cbi);
+                                p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, upipe);
+                                p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl3, 0, 1, &dset3, 0, NULL);
+                                p_vkCmdDispatch(cmd, 1, 1, 1);
+                                p_vkEndCommandBuffer(cmd);
+                                p_vkCreateFence(dev, &fci, NULL, &fence);
+                                p_vkQueueSubmit(queue, 1, &si, fence);
+                                p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                                p_vkDestroyFence(dev, fence, NULL);
+                                for (uint32_t i = 0; i < 16; ++i) ubo_ok += (f_out[i] == 3.0f * (float)i);
+                                if (ubo_ok == 16) g_a510_smoke_diag_mask |= 2u;
+                                p_vkDestroyPipeline(dev, upipe, NULL);
+                            }
+                            p_vkDestroyShaderModule(dev, umod, NULL);
+                        }
+
+                        /* Test 3B: smoke_vs_ssbo (VS reads triangle positions from binding 0 SSBO) */
+                        f_in[0] = 0.0f;  f_in[1] = -0.8f;
+                        f_in[2] = 0.8f;  f_in[3] =  0.8f;
+                        f_in[4] = -0.8f; f_in[5] =  0.8f;
+                        if (img_ptr) memset(img_ptr, 0x55, (size_t)ireq.size);
+                        VkShaderModuleCreateInfo vsmci2 = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+                        vsmci2.codeSize = sizeof(kSpv_smoke_vs_ssbo_vert);
+                        vsmci2.pCode = kSpv_smoke_vs_ssbo_vert;
+                        VkShaderModule vsmod2 = VK_NULL_HANDLE;
+                        if (p_vkCreateShaderModule(dev, &vsmci2, NULL, &vsmod2) == VK_SUCCESS) {
+                            stages[0].module = vsmod2;
+                            gpci.layout = pl3;
+                            VkPipeline gpipe2 = VK_NULL_HANDLE;
+                            if (p_vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, NULL, &gpipe2) == VK_SUCCESS) {
+                                p_vkResetCommandBuffer(cmd, 0);
+                                p_vkBeginCommandBuffer(cmd, &cbi);
+                                VkClearValue cv2;
+                                cv2.color.float32[0] = 0.0f; cv2.color.float32[1] = 0.0f;
+                                cv2.color.float32[2] = 1.0f; cv2.color.float32[3] = 1.0f;
+                                VkRenderPassBeginInfo rpbi2 = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                                rpbi2.renderPass = rp; rpbi2.framebuffer = fb;
+                                rpbi2.renderArea = (VkRect2D){ { 0, 0 }, { 64, 64 } };
+                                rpbi2.clearValueCount = 1; rpbi2.pClearValues = &cv2;
+                                p_vkCmdBeginRenderPass(cmd, &rpbi2, VK_SUBPASS_CONTENTS_INLINE);
+                                p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpipe2);
+                                p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl3, 0, 1, &dset3, 0, NULL);
+                                p_vkCmdDraw(cmd, 3, 1, 0, 0);
+                                p_vkCmdEndRenderPass(cmd);
+                                p_vkEndCommandBuffer(cmd);
+                                p_vkCreateFence(dev, &fci, NULL, &fence);
+                                p_vkQueueSubmit(queue, 1, &si, fence);
+                                p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                                p_vkDestroyFence(dev, fence, NULL);
+                                if (img_ptr) {
+                                    const uint8_t *base = (const uint8_t *)img_ptr + ilay.offset;
+                                    uint32_t c0 = *(const volatile uint32_t *)(base);
+                                    uint32_t mid = *(const volatile uint32_t *)(base + 32u * ilay.rowPitch + 32u * 4u);
+                                    int r0 = (int)(c0 & 0xFFu), b0 = (int)((c0 >> 16) & 0xFFu);
+                                    int rm = (int)(mid & 0xFFu), gm = (int)((mid >> 8) & 0xFFu);
+                                    if (r0 == 0 && b0 == 0xFF && rm >= 0xFD && gm >= 0x7E && gm <= 0x82) {
+                                        vs_ssbo_ok = 1;
+                                        g_a510_smoke_diag_mask |= 1u;
+                                    }
+                                }
+                                p_vkDestroyPipeline(dev, gpipe2, NULL);
+                            }
+                            p_vkDestroyShaderModule(dev, vsmod2, NULL);
+                        }
+
+                        char rdiag[64];
+                        snprintf(rdiag, sizeof(rdiag), "D=%x m2m=%d ld=%d ub=%d vs=%d w=%08x",
+                                 g_a510_smoke_diag_mask, m2m_ok, ldgb_ok, ubo_ok, vs_ssbo_ok, w2[1]);
+                        a510_report_text(&mc, rdiag);
+
+                        p_vkDestroyPipelineLayout(dev, pl3, NULL);
+                        p_vkDestroyDescriptorPool(dev, dpool3, NULL);
+                        p_vkDestroyDescriptorSetLayout(dev, dsl3, NULL);
+                    }
+                    if (buf2) p_vkDestroyBuffer(dev, buf2, NULL);
+                    if (mem2) p_vkFreeMemory(dev, mem2, NULL);
+                }
+
                 p_vkDestroyShaderModule(dev, fsmod, NULL);
                 p_vkDestroyFramebuffer(dev, fb, NULL);
                 p_vkDestroyRenderPass(dev, rp, NULL);
