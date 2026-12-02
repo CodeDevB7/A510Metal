@@ -126,7 +126,8 @@ jobs:
               fs::write(path, bytes).unwrap();
           }
           fn main() {
-              let mut desc = DeviceDescription::new(ApiVersion::V1_2);
+              let prof = fs::read_to_string(std::env::args().nth(3).unwrap()).unwrap();
+              let mut desc = DeviceDescription::from_khronos_json(&prof, None).expect("prof");
               for f in [
                   VkFeature::IndependentBlend, VkFeature::FragmentStoresAndAtomics,
                   VkFeature::VertexPipelineStoresAndAtomics, VkFeature::ShaderStorageImageExtendedFormats,
@@ -163,7 +164,7 @@ jobs:
               }
           }
           RS
-          cargo run --manifest-path "$TOOL/Cargo.toml" -- "$TOOL/runtime_examples.air" "$RUNNER_TEMP/m2v-spv" | tee "$TOOL/dump.txt"
+          cargo run --manifest-path "$TOOL/Cargo.toml" -- "$TOOL/runtime_examples.air" "$RUNNER_TEMP/m2v-spv" "$M2V/crates/metal2vulkan-validation/profiles/vk12-floor.json" | tee "$TOOL/dump.txt"
           for spv in "$RUNNER_TEMP/m2v-spv"/*.spv; do
             echo "===== SPIR-V DISASM: $spv ====="
             spirv-dis "$spv" | head -n 180
