@@ -77,6 +77,7 @@ if host_machine.system() == 'linux'
       dep_m,
       dep_thread,
       idep_nir,
+      idep_vtn,
       idep_mesautil,
     ],
     c_args : [no_override_init_args, '-Wno-unused-parameter', '-Wno-unused-function'],
