@@ -334,6 +334,15 @@ a510_EnumerateInstanceExtensionProperties(const char *pLayerName,
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
+a510_EnumerateInstanceLayerProperties(uint32_t *pPropertyCount,
+                                      VkLayerProperties *pProperties)
+{
+   (void)pProperties;
+   *pPropertyCount = 0u;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
 a510_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                     const VkAllocationCallbacks *pAllocator,
                     VkInstance *pInstance)
@@ -459,6 +468,27 @@ a510_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
       };
    }
    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_GetPhysicalDeviceExternalBufferProperties(
+   VkPhysicalDevice physicalDevice,
+   const VkPhysicalDeviceExternalBufferInfo *pExternalBufferInfo,
+   VkExternalBufferProperties *pExternalBufferProperties)
+{
+   (void)physicalDevice;
+   VkExternalMemoryFeatureFlags features = 0u;
+   VkExternalMemoryHandleTypeFlags compat = 0u;
+   if (pExternalBufferInfo &&
+       pExternalBufferInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) {
+      features = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+      compat = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+   }
+   pExternalBufferProperties->externalMemoryProperties = (VkExternalMemoryProperties){
+      .externalMemoryFeatures = features,
+      .exportFromImportedHandleTypes = 0u,
+      .compatibleHandleTypes = compat,
+   };
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
