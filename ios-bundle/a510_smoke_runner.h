@@ -253,15 +253,15 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
 
     if (p_vkCreateShaderModule && p_vkCreateComputePipelines) {
         uint32_t pass_mask = 0u;
-        int id_good = 0;
-        uint32_t pc_w0 = 0xDEADBEEFu, pc_w1 = 0xDEADBEEFu;
+        int lid_good = 0, wgid_good = 0;
+        uint32_t id0_w0 = 0xDEADBEEFu, id0_w1 = 0xDEADBEEFu, id0_w2 = 0xDEADBEEFu, id0_w3 = 0xDEADBEEFu;
 
-        /* ---- Test 2A: smoke_const.comp (data[0] = 0x12345678u) ---- */
-        words[0] = 0xDEADBEEFu;
+        /* ---- Test 2A: smoke_id0.comp (1x1x1: data[0]=lid, data[1]=wgid, data[2]=gid, data[3]=0xCAFE0001) ---- */
+        for (uint32_t i = 0; i < 16; ++i) words[i] = 0xDEADBEEFu;
         {
             VkShaderModuleCreateInfo cmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-            cmci.codeSize = sizeof(kSpv_smoke_const_comp);
-            cmci.pCode = kSpv_smoke_const_comp;
+            cmci.codeSize = sizeof(kSpv_smoke_id0_comp);
+            cmci.pCode = kSpv_smoke_id0_comp;
             VkShaderModule cmod = VK_NULL_HANDLE;
             if (p_vkCreateShaderModule(dev, &cmci, NULL, &cmod) == VK_SUCCESS) {
                 VkPipelineLayoutCreateInfo cplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -287,8 +287,9 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
                     p_vkQueueSubmit(queue, 1, &si, fence);
                     p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
                     p_vkDestroyFence(dev, fence, NULL);
-                    w_const = words[0];
-                    if (w_const == 0x12345678u) pass_mask |= 1u;
+                    id0_w0 = words[0]; id0_w1 = words[1]; id0_w2 = words[2]; id0_w3 = words[3];
+                    w_const = id0_w3;
+                    if (id0_w0 == 0u && id0_w1 == 0u && id0_w2 == 0u && id0_w3 == 0xCAFE0001u) pass_mask |= 1u;
                     p_vkDestroyPipeline(dev, cpipe, NULL);
                 }
                 p_vkDestroyPipelineLayout(dev, cpl, NULL);
@@ -296,12 +297,12 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
             }
         }
 
-        /* ---- Test 2B: smoke_id.comp (GlobalInvocationID only, hardcoded *3 + 0x1000) ---- */
-        for (uint32_t i = 0; i < 1024; ++i) words[i] = 0xDEADBEEFu;
+        /* ---- Test 2B: smoke_lid.comp (local_size_x=64, dispatch 1x1x1: data[lid] = lid + 0x100) ---- */
+        for (uint32_t i = 0; i < 128; ++i) words[i] = 0xDEADBEEFu;
         {
             VkShaderModuleCreateInfo imci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-            imci.codeSize = sizeof(kSpv_smoke_id_comp);
-            imci.pCode = kSpv_smoke_id_comp;
+            imci.codeSize = sizeof(kSpv_smoke_lid_comp);
+            imci.pCode = kSpv_smoke_lid_comp;
             VkShaderModule imod = VK_NULL_HANDLE;
             if (p_vkCreateShaderModule(dev, &imci, NULL, &imod) == VK_SUCCESS) {
                 VkPipelineLayoutCreateInfo iplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -321,14 +322,14 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
                     p_vkBeginCommandBuffer(cmd, &cbi);
                     p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ipipe);
                     p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ipl, 0, 1, &dset, 0, NULL);
-                    p_vkCmdDispatch(cmd, 16, 1, 1);
+                    p_vkCmdDispatch(cmd, 1, 1, 1);
                     p_vkEndCommandBuffer(cmd);
                     p_vkCreateFence(dev, &fci, NULL, &fence);
                     p_vkQueueSubmit(queue, 1, &si, fence);
                     p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
                     p_vkDestroyFence(dev, fence, NULL);
-                    for (uint32_t i = 0; i < 1024; ++i) id_good += (words[i] == i * 3u + 0x1000u);
-                    if (id_good == 1024) pass_mask |= 2u;
+                    for (uint32_t i = 0; i < 64; ++i) lid_good += (words[i] == i + 0x100u);
+                    if (lid_good == 64) pass_mask |= 2u;
                     p_vkDestroyPipeline(dev, ipipe, NULL);
                 }
                 p_vkDestroyPipelineLayout(dev, ipl, NULL);
@@ -336,21 +337,17 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
             }
         }
 
-        /* ---- Test 2C: smoke_pc.comp (Push constants only: data[0]=3, data[1]=0x1000) ---- */
-        words[0] = 0xDEADBEEFu;
-        words[1] = 0xDEADBEEFu;
+        /* ---- Test 2C: smoke_wgid.comp (local_size_x=1, dispatch 16x1x1: data[wgid] = wgid + 0x200) ---- */
+        for (uint32_t i = 0; i < 64; ++i) words[i] = 0xDEADBEEFu;
         {
             VkShaderModuleCreateInfo pmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-            pmci.codeSize = sizeof(kSpv_smoke_pc_comp);
-            pmci.pCode = kSpv_smoke_pc_comp;
+            pmci.codeSize = sizeof(kSpv_smoke_wgid_comp);
+            pmci.pCode = kSpv_smoke_wgid_comp;
             VkShaderModule pmod = VK_NULL_HANDLE;
             if (p_vkCreateShaderModule(dev, &pmci, NULL, &pmod) == VK_SUCCESS) {
-                VkPushConstantRange ppcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
                 VkPipelineLayoutCreateInfo pplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
                 pplci.setLayoutCount = 1;
                 pplci.pSetLayouts = &dsl;
-                pplci.pushConstantRangeCount = 1;
-                pplci.pPushConstantRanges = &ppcr;
                 VkPipelineLayout ppl = VK_NULL_HANDLE;
                 p_vkCreatePipelineLayout(dev, &pplci, NULL, &ppl);
                 VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
@@ -365,17 +362,14 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
                     p_vkBeginCommandBuffer(cmd, &cbi);
                     p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ppipe);
                     p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ppl, 0, 1, &dset, 0, NULL);
-                    uint32_t pc[2] = { 3u, 0x1000u };
-                    p_vkCmdPushConstants(cmd, ppl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-                    p_vkCmdDispatch(cmd, 1, 1, 1);
+                    p_vkCmdDispatch(cmd, 16, 1, 1);
                     p_vkEndCommandBuffer(cmd);
                     p_vkCreateFence(dev, &fci, NULL, &fence);
                     p_vkQueueSubmit(queue, 1, &si, fence);
                     p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
                     p_vkDestroyFence(dev, fence, NULL);
-                    pc_w0 = words[0];
-                    pc_w1 = words[1];
-                    if (pc_w0 == 3u && pc_w1 == 0x1000u) pass_mask |= 4u;
+                    for (uint32_t i = 0; i < 16; ++i) wgid_good += (words[i] == i + 0x200u);
+                    if (wgid_good == 16) pass_mask |= 4u;
                     p_vkDestroyPipeline(dev, ppipe, NULL);
                 }
                 p_vkDestroyPipelineLayout(dev, ppl, NULL);
@@ -432,11 +426,18 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
                 if (pass_mask == 0xFu) {
                     a510_mark(&mc, 0x6104u);
                 } else {
-                    /* y8MXX: M = pass bitmask (1=const, 2=id, 4=pc, 8=fill), XX = diag byte */
-                    uint8_t diag = !(pass_mask & 2u) ? (uint8_t)(id_good >> 2)
-                                 : !(pass_mask & 4u) ? (uint8_t)(pc_w0 & 0xFFu)
-                                 : (uint8_t)(comp_good >> 2);
-                    a510_mark(&mc, (uint16_t)(0x8000u | ((pass_mask & 0xFu) << 8) | diag));
+                    /* y9MXX: M = pass bitmask (1=id0, 2=lid64, 4=wgid16, 8=fill1024), XX = diag byte */
+                    uint8_t diag;
+                    if (!(pass_mask & 1u)) {
+                        diag = (id0_w3 != 0xCAFE0001u) ? 0xEEu : (uint8_t)(((id0_w0 & 0xFu) << 4) | (id0_w1 & 0xFu));
+                    } else if (!(pass_mask & 2u)) {
+                        diag = (uint8_t)lid_good;
+                    } else if (!(pass_mask & 4u)) {
+                        diag = (uint8_t)wgid_good;
+                    } else {
+                        diag = (uint8_t)(comp_good >> 2);
+                    }
+                    a510_mark(&mc, (uint16_t)(0x9000u | ((pass_mask & 0xFu) << 8) | diag));
                 }
                 p_vkDestroyPipeline(dev, pipe, NULL);
             }
@@ -444,8 +445,8 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
             p_vkDestroyShaderModule(dev, mod, NULL);
         }
         char report2[64];
-        snprintf(report2, sizeof(report2), "m=%x id=%d pc=%x,%x f=%d",
-                 pass_mask, id_good, pc_w0, pc_w1, comp_good);
+        snprintf(report2, sizeof(report2), "m=%x id0=%x,%x,%x lid=%d wg=%d f=%d",
+                 pass_mask, id0_w0, id0_w1, id0_w2, lid_good, wgid_good, comp_good);
         a510_report_text(&mc, report2);
     }
     p_vkDestroyDescriptorPool(dev, dpool, NULL);

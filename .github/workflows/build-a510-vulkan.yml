@@ -138,8 +138,8 @@ jobs:
           BUNDLE="$STAGE/NativeAdrenoMetal.bundle"
           mkdir -p "$BUNDLE"
 
-          # 1. Compile smoke_{const,id,pc,fill}.comp to SPIR-V C header
-          for s in smoke_const smoke_id smoke_pc smoke_fill; do
+          # 1. Compile smoke_{const,pc,id0,lid,wgid,fill}.comp to SPIR-V C header
+          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill; do
             glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$STAGE/${s}.spv"
           done
           python3 - "$STAGE" "$STAGE/A510SmokeShaders.h" << 'PY'
@@ -147,7 +147,7 @@ jobs:
           from pathlib import Path
           stage = Path(sys.argv[1])
           lines = ['#pragma once', '#include <stdint.h>']
-          for s in ['smoke_const', 'smoke_id', 'smoke_pc', 'smoke_fill']:
+          for s in ['smoke_const', 'smoke_pc', 'smoke_id0', 'smoke_lid', 'smoke_wgid', 'smoke_fill']:
               data = (stage / f'{s}.spv').read_bytes()
               words = struct.unpack(f'<{len(data)//4}I', data)
               lines.append(f'static const uint32_t kSpv_{s}_comp[] = {{')
