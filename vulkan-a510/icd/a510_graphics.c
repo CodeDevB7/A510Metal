@@ -437,7 +437,7 @@ a510_CreateGraphicsPipelines(VkDevice _device,
          else if (ci->pStages[s].stage == VK_SHADER_STAGE_FRAGMENT_BIT)
             fs_ci = &ci->pStages[s];
       }
-      if (!vs_ci || !fs_ci) {
+      if (!vs_ci) {
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
       }
@@ -449,14 +449,16 @@ a510_CreateGraphicsPipelines(VkDevice _device,
          return vr;
       }
 
-      vr = a510_compile_graphics_stage(
-         dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_push_dwords);
-      if (vr != VK_SUCCESS) {
-         (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
-         ralloc_free(pipe->vs_variant);
-         ir3_shader_destroy(pipe->vs_shader);
-         vk_object_free(&dev->vk, pAllocator, pipe);
-         return vr;
+      if (fs_ci) {
+         vr = a510_compile_graphics_stage(
+            dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_push_dwords);
+         if (vr != VK_SUCCESS) {
+            (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
+            ralloc_free(pipe->vs_variant);
+            ir3_shader_destroy(pipe->vs_shader);
+            vk_object_free(&dev->vk, pAllocator, pipe);
+            return vr;
+         }
       }
 
       /* Vertex input state */
@@ -1926,7 +1928,8 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
              uint32_t firstInstance)
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
-   if (!cmd->gfx_pipeline || vertexCount == 0u || instanceCount == 0u)
+   if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
+       vertexCount == 0u || instanceCount == 0u)
       return;
 
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
@@ -1958,7 +1961,8 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                     uint32_t firstInstance)
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
-   if (!cmd->gfx_pipeline || !cmd->index_buffer || indexCount == 0u || instanceCount == 0u)
+   if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
+       !cmd->index_buffer || indexCount == 0u || instanceCount == 0u)
       return;
 
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
@@ -1988,4 +1992,66 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    a510_ib_push(ib, 0u);
    a510_ib_addr(ib, idx_addr);
    a510_ib_push(ib, max_indices);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+                     VkBuffer _buffer,
+                     VkDeviceSize offset,
+                     uint32_t drawCount,
+                     uint32_t stride)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, _buffer);
+   if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
+       !buf || drawCount == 0u)
+      return;
+
+   a510_emit_graphics_draw_state(cmd, false, 0u, 0u);
+   A510IbWriter *ib = &cmd->ib;
+   a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
+   a510_ib_push(ib, 0x00000008u);
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_CNTL, 1u);
+   a510_ib_push(ib, 0x00000008u);
+   for (uint32_t d = 0u; d < drawCount; ++d) {
+      uint64_t addr = buf->iova + offset + (uint64_t)d * stride;
+      a510_ib_pkt7(ib, CP_DRAW_INDIRECT, 3u);
+      a510_ib_push(ib, a510_draw_initiator(cmd->gfx_pipeline->prim_type, DI_SRC_SEL_AUTO_INDEX, INDEX4_SIZE_32_BIT));
+      a510_ib_addr(ib, addr);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+                            VkBuffer _buffer,
+                            VkDeviceSize offset,
+                            uint32_t drawCount,
+                            uint32_t stride)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, _buffer);
+   if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
+       !buf || !cmd->index_buffer || drawCount == 0u)
+      return;
+
+   a510_emit_graphics_draw_state(cmd, true, 0u, 0u);
+   uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
+   enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)
+                                    ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT;
+   uint64_t idx_addr = cmd->index_buffer->iova + cmd->index_offset;
+   uint32_t max_indices = (uint32_t)(cmd->index_buffer->vk.size / idx_bytes);
+
+   A510IbWriter *ib = &cmd->ib;
+   a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
+   a510_ib_push(ib, 0x00000008u);
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_CNTL, 1u);
+   a510_ib_push(ib, 0x00000008u);
+   for (uint32_t d = 0u; d < drawCount; ++d) {
+      uint64_t addr = buf->iova + offset + (uint64_t)d * stride;
+      a510_ib_pkt7(ib, CP_DRAW_INDX_INDIRECT, 6u);
+      a510_ib_push(ib, a510_draw_initiator(cmd->gfx_pipeline->prim_type, DI_SRC_SEL_DMA, idx_sz));
+      a510_ib_addr(ib, idx_addr);
+      a510_ib_push(ib, max_indices);
+      a510_ib_addr(ib, addr);
+   }
 }

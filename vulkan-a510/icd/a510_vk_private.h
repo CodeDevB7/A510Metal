@@ -50,8 +50,8 @@
 #define CONDREG(r, val) COND(VALIDREG(r), (val))
 #endif
 
-#define A510_MAX_SETS               4u
-#define A510_MAX_BINDINGS_PER_SET   16u
+#define A510_MAX_SETS               8u
+#define A510_MAX_BINDINGS_PER_SET   64u
 #define A510_MAX_SSBOS              16u
 #define A510_MAX_UBOS               16u
 #define A510_MAX_TEXTURES           16u
@@ -133,6 +133,14 @@ struct a510_buffer {
    struct a510_device_memory *mem;
    uint64_t mem_offset;
    uint64_t iova;
+};
+
+struct a510_buffer_view {
+   struct vk_object_base base;
+   struct a510_buffer *buffer;
+   VkFormat format;
+   uint64_t offset;
+   uint64_t range;
 };
 
 struct a510_image_mip {
@@ -394,6 +402,7 @@ VK_DEFINE_HANDLE_CASTS(a510_cmd_buffer, vk.base, VkCommandBuffer, VK_OBJECT_TYPE
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_device_memory, base, VkDeviceMemory, VK_OBJECT_TYPE_DEVICE_MEMORY)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_buffer, vk.base, VkBuffer, VK_OBJECT_TYPE_BUFFER)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_buffer_view, base, VkBufferView, VK_OBJECT_TYPE_BUFFER_VIEW)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_image, base, VkImage, VK_OBJECT_TYPE_IMAGE)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_image_view, base, VkImageView, VK_OBJECT_TYPE_IMAGE_VIEW)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_sampler, base, VkSampler, VK_OBJECT_TYPE_SAMPLER)

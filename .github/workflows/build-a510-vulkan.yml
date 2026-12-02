@@ -94,13 +94,25 @@ jobs:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
 
-      - name: Install Mesa & Metal2Vulkan cross-build dependencies
+      - name: Cache metal2vulkan bridge staticlib (963f0e64 + c68f9a1d)
+        id: cache-bridge
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/a510-metal-bridge-cache/libadreno_metal_bridge.a
+            ${{ runner.temp }}/a510-metal-bridge-cache/AdrenoMetal
+          key: a510-m2v-bridge-${{ runner.os }}-${{ runner.arch }}-963f0e64-c68f9a1d-v1
+
+      - name: Install Mesa cross-build dependencies
         run: |
-          brew install ninja bison flex glslang llvm
+          brew install ninja bison flex glslang
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q meson mako pyyaml packaging
-          rustup target add aarch64-apple-ios
-          rustc --version && cargo --version
+          if [ "${{ steps.cache-bridge.outputs.cache-hit }}" != "true" ]; then
+            brew install llvm
+            rustup target add aarch64-apple-ios
+            rustc --version && cargo --version
+          fi
 
       - name: Sparse checkout pinned Mesa (85fda3b3)
         run: |
@@ -199,12 +211,14 @@ jobs:
           nm -gU "$LIB" | grep -E 'vk_icdGetInstanceProcAddr|vkGetInstanceProcAddr'
 
       - name: Build metal2vulkan bridge staticlib (libadreno_metal_bridge.a) for arm64-apple-ios17.0
+        if: steps.cache-bridge.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           M2V="$RUNNER_TEMP/metal2vulkan"
-          AM="$RUNNER_TEMP/AdrenoMetal"
+          AM="$RUNNER_TEMP/a510-metal-bridge-cache/AdrenoMetal"
           BRIDGE_OUT="$RUNNER_TEMP/a510-metal-bridge"
-          mkdir -p "$M2V" "$AM" "$BRIDGE_OUT"
+          CACHE_DIR="$RUNNER_TEMP/a510-metal-bridge-cache"
+          mkdir -p "$M2V" "$AM" "$BRIDGE_OUT" "$CACHE_DIR"
 
           # 1. Checkout pinned steelbrain/metal2vulkan (963f0e64)
           git -C "$M2V" init -q
@@ -288,14 +302,15 @@ jobs:
           cargo build --release --manifest-path "$BRIDGE_OUT/Cargo.toml" \
             --target aarch64-apple-ios --target-dir "$BRIDGE_OUT/target"
 
-          ls -lh "$BRIDGE_OUT/target/aarch64-apple-ios/release/libadreno_metal_bridge.a"
+          cp "$BRIDGE_OUT/target/aarch64-apple-ios/release/libadreno_metal_bridge.a" "$CACHE_DIR/libadreno_metal_bridge.a"
+          ls -lh "$CACHE_DIR/libadreno_metal_bridge.a"
 
       - name: Build Stage-3 NativeAdrenoMetal.bundle (Vulkan ICD + metal2vulkan), adrenoprobed & NGPUADD2 addon
         run: |
           set -euo pipefail
           MESA="$RUNNER_TEMP/mesa"
-          AM="$RUNNER_TEMP/AdrenoMetal"
-          BRIDGE_LIB="$RUNNER_TEMP/a510-metal-bridge/target/aarch64-apple-ios/release/libadreno_metal_bridge.a"
+          AM="$RUNNER_TEMP/a510-metal-bridge-cache/AdrenoMetal"
+          BRIDGE_LIB="$RUNNER_TEMP/a510-metal-bridge-cache/libadreno_metal_bridge.a"
           LIB="$RUNNER_TEMP/mesa-a510-ios/src/freedreno/vulkan_a510/icd/libvulkan_a510.dylib"
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           STAGE="$RUNNER_TEMP/a510-ios17-out"
@@ -422,7 +437,11 @@ jobs:
           body = b''
           for name, mode, data in files:
               enc = name.encode() + b'\0'
-              pk = zlib.compress(data, 9)
+              # Hybrid NGPUADD2: store NativeAdrenoMetal & adrenoprobed with zlib(0) so outer
+              # KLZM LZMA1 compresses ARM64 Mach-O directly (~15.5 MiB total); keep dylib at zlib(9)
+              # so uncompressed FAT32 stays <= 78 MiB (UEFI 80 MiB high-initrd limit).
+              lvl = 0 if (name.endswith('/NativeAdrenoMetal') or name.endswith('/adrenoprobed')) else 9
+              pk = zlib.compress(data, lvl)
               body += struct.pack('<IIQQ', len(enc), mode, len(data), len(pk)) + pad(enc) + pad(pk)
           hdr = struct.pack('<8sIIQ', b'NGPUADD2', len(files), 0, 24 + len(body))
           (stage / 'kenzo-gpu-addon.ngpu').write_bytes(hdr + body)

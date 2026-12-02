@@ -99,8 +99,7 @@ const struct vk_sync_type a510_sync_type = {
                VK_SYNC_FEATURE_GPU_MULTI_WAIT |
                VK_SYNC_FEATURE_CPU_WAIT |
                VK_SYNC_FEATURE_CPU_RESET |
-               VK_SYNC_FEATURE_CPU_SIGNAL |
-               VK_SYNC_FEATURE_WAIT_ANY,
+               VK_SYNC_FEATURE_CPU_SIGNAL,
    .init = a510_sync_init,
    .finish = a510_sync_finish,
    .signal = a510_sync_signal,
@@ -884,6 +883,35 @@ a510_GetBufferDeviceAddress(VkDevice _device, const VkBufferDeviceAddressInfo *p
    (void)_device;
    VK_FROM_HANDLE(a510_buffer, buf, pInfo->buffer);
    return buf->iova;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateBufferView(VkDevice _device,
+                      const VkBufferViewCreateInfo *pCreateInfo,
+                      const VkAllocationCallbacks *pAllocator,
+                      VkBufferView *pView)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_buffer, buf, pCreateInfo->buffer);
+   struct a510_buffer_view *bv =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*bv), VK_OBJECT_TYPE_BUFFER_VIEW);
+   if (!bv)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   bv->buffer = buf;
+   bv->format = pCreateInfo->format;
+   bv->offset = pCreateInfo->offset;
+   bv->range = vk_buffer_range(&buf->vk, pCreateInfo->offset, pCreateInfo->range);
+   *pView = a510_buffer_view_to_handle(bv);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyBufferView(VkDevice _device, VkBufferView _view, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_buffer_view, bv, _view);
+   if (bv)
+      vk_object_free(&dev->vk, pAllocator, bv);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

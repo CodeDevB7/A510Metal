@@ -100,6 +100,7 @@ static void *a510_smoke_thread(void *varg) {
             }
         }
 
+        setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
         char cache_dir[512];
         a510_make_cache_dir(cache_dir, sizeof(cache_dir));
 
@@ -116,7 +117,16 @@ static void *a510_smoke_thread(void *varg) {
         if (code == 0 && st.compute_bad == 0 && st.render_bad == 0 && st.import_bad == 0) {
             a510_mark(&g_m2v_mc, 0x65f0u);
         } else if (code != 0) {
-            a510_mark(&g_m2v_mc, (uint16_t)(0x65e0u | (st.stage & 0xFu)));
+            uint16_t err_mark = (uint16_t)(0x65e0u | (st.stage & 0xFu));
+            if (st.stage == 0x6501u) {
+                if (strstr(st.message, "ShaderCache")) err_mark = 0x65a1u;
+                else if (strstr(st.message, "Vulkan")) err_mark = 0x65a2u;
+                else if (strstr(st.message, "Unsupported")) err_mark = 0x65a3u;
+                else if (strstr(st.message, "LoaderNotFound")) err_mark = 0x65a4u;
+                else if (strstr(st.message, "NoDevice")) err_mark = 0x65a5u;
+                else if (strstr(st.message, "InvalidDescriptor")) err_mark = 0x65a6u;
+            }
+            a510_mark(&g_m2v_mc, err_mark);
         } else {
             uint16_t bad_bits = (uint16_t)(((st.compute_bad != 0) << 2) |
                                            ((st.render_bad != 0) << 1) |
@@ -143,6 +153,7 @@ static void *a510_smoke_thread(void *varg) {
 
 #ifdef A510_HAVE_METAL_BRIDGE
     if (a510_publish_requested()) {
+        setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
         char icd_path[512];
         char cache_dir[512];
         a510_resolve_bundle_sibling("libvulkan_freedreno.dylib", icd_path, sizeof(icd_path));

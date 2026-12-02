@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "vk_alloc.h"
+#include "vk_util.h"
 
 VKAPI_ATTR VkResult VKAPI_CALL
 a510_CreateDescriptorSetLayout(VkDevice _device,
@@ -41,6 +42,20 @@ a510_DestroyDescriptorSetLayout(VkDevice _device,
    if (!layout)
       return;
    vk_object_free(&dev->vk, pAllocator, layout);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_GetDescriptorSetLayoutSupport(VkDevice _device,
+                                   const VkDescriptorSetLayoutCreateInfo *pCreateInfo,
+                                   VkDescriptorSetLayoutSupport *pSupport)
+{
+   (void)_device;
+   (void)pCreateInfo;
+   pSupport->supported = VK_TRUE;
+   VkDescriptorSetVariableDescriptorCountLayoutSupport *var =
+      vk_find_struct(pSupport->pNext, DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT);
+   if (var)
+      var->maxVariableDescriptorCount = A510_MAX_BINDINGS_PER_SET;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

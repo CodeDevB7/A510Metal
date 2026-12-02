@@ -134,6 +134,19 @@ a510_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegi
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    vk_command_buffer_begin(&cmd->vk, pBeginInfo);
    a510_cmd_reset_state(cmd);
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY && pBeginInfo && pBeginInfo->pInheritanceInfo) {
+      const VkCommandBufferInheritanceInfo *inh = pBeginInfo->pInheritanceInfo;
+      if (inh->renderPass) {
+         VK_FROM_HANDLE(a510_render_pass, rp, inh->renderPass);
+         cmd->render_pass = rp;
+      }
+      if (inh->framebuffer) {
+         VK_FROM_HANDLE(a510_framebuffer, fb, inh->framebuffer);
+         cmd->framebuffer = fb;
+      }
+      if (pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT)
+         cmd->in_render_pass = true;
+   }
    return VK_SUCCESS;
 }
 
@@ -141,17 +154,34 @@ VKAPI_ATTR VkResult VKAPI_CALL
 a510_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
-   /* Wait for any in-flight CP_EXEC_CS / shaders FIRST, then invalidate/flush UCHE, then WFI. */
-   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
-   a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
-   a510_ib_push(&cmd->ib, 0u);
-   a510_ib_push(&cmd->ib, 0u);
-   a510_ib_push(&cmd->ib, 0u);
-   a510_ib_push(&cmd->ib, 0u);
-   a510_ib_push(&cmd->ib, 0x12u);
-   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY) {
+      /* Wait for any in-flight CP_EXEC_CS / shaders FIRST, then invalidate/flush UCHE, then WFI. */
+      a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+      a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_push(&cmd->ib, 0x12u);
+      a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   }
    __sync_synchronize();
    return vk_command_buffer_end(&cmd->vk);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+                        uint32_t commandBufferCount,
+                        const VkCommandBuffer *pCommandBuffers)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, primary, commandBuffer);
+   for (uint32_t i = 0u; i < commandBufferCount; ++i) {
+      VK_FROM_HANDLE(a510_cmd_buffer, sec, pCommandBuffers[i]);
+      if (!sec || !sec->has_ib || sec->ib.count == 0u)
+         continue;
+      for (uint32_t w = 0u; w < sec->ib.count; ++w)
+         a510_ib_push(&primary->ib, sec->ib.words[w]);
+   }
 }
 
 /* ---------- Transfer & Barrier Commands ---------- */
