@@ -407,20 +407,24 @@ a510_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
                                         VkFormatProperties2 *pFormatProperties)
 {
    (void)physicalDevice;
-   (void)format;
-   VkFormatFeatureFlags linear =
+   struct a510_format_info fi = a510_get_format_info(format);
+   VkFormatFeatureFlags feats =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-      VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
-      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
       VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
       VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
       VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-      VK_FORMAT_FEATURE_BLIT_DST_BIT |
-      VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+      VK_FORMAT_FEATURE_BLIT_DST_BIT;
+   if (fi.is_depth || fi.is_stencil) {
+      feats |= VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+   } else {
+      feats |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+               VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+               VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+               VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+   }
    pFormatProperties->formatProperties = (VkFormatProperties){
-      .linearTilingFeatures = linear,
-      .optimalTilingFeatures = linear,
+      .linearTilingFeatures = feats,
+      .optimalTilingFeatures = feats,
       .bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT |
                         VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT |
                         VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT,
@@ -488,6 +492,16 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
     * a BYTE offset for stgb/ldgb! Disabling max_offset_shift keeps true byte offsets. */
    dev->compiler->nir_options.max_offset_shift = NULL;
 
+   /* Allocate 4 KiB scratch BO for CP_EVENT_WRITE timestamps (PC_CCU_FLUSH_*_TS). */
+   if (a510_knl_bo_alloc(&dev->knl, 4096ull, 12u, false, &dev->event_bo) != 0) {
+      ir3_compiler_destroy(dev->compiler);
+      a510_knl_darwin_close(dev->darwin_conn);
+      vk_device_finish(&dev->vk);
+      simple_mtx_destroy(&dev->submit_mtx);
+      vk_free2(&pdev->instance->vk.alloc, pAllocator, dev);
+      return vk_error(pdev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   }
+
    struct a510_queue *q = vk_zalloc(&dev->vk.alloc, sizeof(*q), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!q) {
       ir3_compiler_destroy(dev->compiler);
@@ -534,6 +548,8 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       vk_queue_finish(&dev->queue->vk);
       vk_free(&dev->vk.alloc, dev->queue);
    }
+   if (dev->event_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &dev->event_bo);
    if (dev->compiler)
       ir3_compiler_destroy(dev->compiler);
    if (dev->darwin_conn)

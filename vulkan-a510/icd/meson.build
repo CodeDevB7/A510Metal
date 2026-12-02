@@ -15,6 +15,8 @@ a510_entrypoints = custom_target(
 liba510_files = files(
   'a510_device.c',
   'a510_descriptor.c',
+  'a510_image.c',
+  'a510_graphics.c',
   'a510_pipeline.c',
   'a510_cmd_buffer.c',
   '../a510_knl.c',

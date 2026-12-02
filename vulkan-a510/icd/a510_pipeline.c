@@ -241,5 +241,17 @@ a510_DestroyPipeline(VkDevice _device, VkPipeline _pipeline, const VkAllocationC
       ralloc_free(pipe->variant);
    if (pipe->shader)
       ir3_shader_destroy(pipe->shader);
+   if (pipe->vs_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
+   if (pipe->vs_variant)
+      ralloc_free(pipe->vs_variant);
+   if (pipe->vs_shader)
+      ir3_shader_destroy(pipe->vs_shader);
+   if (pipe->fs_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->fs_bo);
+   if (pipe->fs_variant)
+      ralloc_free(pipe->fs_variant);
+   if (pipe->fs_shader)
+      ir3_shader_destroy(pipe->fs_shader);
    vk_object_free(&dev->vk, pAllocator, pipe);
 }

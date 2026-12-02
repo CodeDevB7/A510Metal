@@ -83,6 +83,9 @@ jobs:
             glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$RUNNER_TEMP/spv/${s}.spv"
             SPVS+=("$RUNNER_TEMP/spv/${s}.spv")
           done
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.vert -o "$RUNNER_TEMP/spv/smoke_tri.vert.spv"
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.frag -o "$RUNNER_TEMP/spv/smoke_tri.frag.spv"
+          SPVS+=("$RUNNER_TEMP/spv/smoke_tri.vert.spv" "$RUNNER_TEMP/spv/smoke_tri.frag.spv")
           "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${SPVS[@]}"
 
   build-ios17:
@@ -203,19 +206,31 @@ jobs:
           BUNDLE="$STAGE/NativeAdrenoMetal.bundle"
           mkdir -p "$BUNDLE"
 
-          # 1. Compile smoke_{const,pc,id0,lid,wgid,fill}.comp to SPIR-V C header
+          # 1. Compile smoke compute + Stage 2B 3D graphics shaders to SPIR-V C header
           for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill; do
             glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$STAGE/${s}.spv"
           done
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.vert -o "$STAGE/smoke_tri.vert.spv"
+          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.frag -o "$STAGE/smoke_tri.frag.spv"
           python3 - "$STAGE" "$STAGE/A510SmokeShaders.h" << 'PY'
           import struct, sys
           from pathlib import Path
           stage = Path(sys.argv[1])
           lines = ['#pragma once', '#include <stdint.h>']
-          for s in ['smoke_const', 'smoke_pc', 'smoke_id0', 'smoke_lid', 'smoke_wgid', 'smoke_fill']:
-              data = (stage / f'{s}.spv').read_bytes()
+          shaders = [
+              ('smoke_const.spv', 'kSpv_smoke_const_comp'),
+              ('smoke_pc.spv', 'kSpv_smoke_pc_comp'),
+              ('smoke_id0.spv', 'kSpv_smoke_id0_comp'),
+              ('smoke_lid.spv', 'kSpv_smoke_lid_comp'),
+              ('smoke_wgid.spv', 'kSpv_smoke_wgid_comp'),
+              ('smoke_fill.spv', 'kSpv_smoke_fill_comp'),
+              ('smoke_tri.vert.spv', 'kSpv_smoke_tri_vert'),
+              ('smoke_tri.frag.spv', 'kSpv_smoke_tri_frag'),
+          ]
+          for fname, sym in shaders:
+              data = (stage / fname).read_bytes()
               words = struct.unpack(f'<{len(data)//4}I', data)
-              lines.append(f'static const uint32_t kSpv_{s}_comp[] = {{')
+              lines.append(f'static const uint32_t {sym}[] = {{')
               for i in range(0, len(words), 8):
                   lines.append('    ' + ', '.join(f'0x{w:08x}u' for w in words[i:i+8]) + ',')
               lines.append('};')

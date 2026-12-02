@@ -44,6 +44,25 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    memset(cmd->sets, 0, sizeof(cmd->sets));
    memset(cmd->push_consts, 0, sizeof(cmd->push_consts));
    cmd->compute_prog_dirty = true;
+
+   cmd->gfx_pipeline = NULL;
+   cmd->gfx_layout = NULL;
+   memset(cmd->gfx_sets, 0, sizeof(cmd->gfx_sets));
+   memset(cmd->vertex_buffers, 0, sizeof(cmd->vertex_buffers));
+   memset(cmd->vertex_offsets, 0, sizeof(cmd->vertex_offsets));
+   cmd->index_buffer = NULL;
+   cmd->index_offset = 0ull;
+   cmd->index_type = VK_INDEX_TYPE_UINT32;
+   cmd->viewport_set = false;
+   cmd->scissor_set = false;
+   cmd->blend_constants_set = false;
+   cmd->stencil_ref[0] = 0u;
+   cmd->stencil_ref[1] = 0u;
+   cmd->gfx_prog_dirty = true;
+   cmd->gfx_restore_emitted = false;
+   cmd->in_render_pass = false;
+   cmd->render_pass = NULL;
+   cmd->framebuffer = NULL;
 }
 
 static VkResult
@@ -214,6 +233,9 @@ a510_CmdBindPipeline(VkCommandBuffer commandBuffer,
    if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
       cmd->compute_pipeline = pipe;
       cmd->compute_prog_dirty = true;
+   } else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+      cmd->gfx_pipeline = pipe;
+      cmd->gfx_prog_dirty = true;
    }
 }
 
@@ -237,6 +259,14 @@ a510_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
          if (firstSet + i < A510_MAX_SETS) {
             VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
             cmd->sets[firstSet + i] = ds;
+         }
+      }
+   } else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+      cmd->gfx_layout = pl;
+      for (uint32_t i = 0u; i < descriptorSetCount; ++i) {
+         if (firstSet + i < A510_MAX_SETS) {
+            VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
+            cmd->gfx_sets[firstSet + i] = ds;
          }
       }
    }

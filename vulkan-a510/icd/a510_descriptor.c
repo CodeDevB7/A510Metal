@@ -57,6 +57,8 @@ a510_CreatePipelineLayout(VkDevice _device,
 
    memset(pl->ssbo_slot, -1, sizeof(pl->ssbo_slot));
    memset(pl->ubo_slot, -1, sizeof(pl->ubo_slot));
+   memset(pl->tex_slot, -1, sizeof(pl->tex_slot));
+   memset(pl->samp_slot, -1, sizeof(pl->samp_slot));
 
    pl->set_count = MIN2(pCreateInfo->setLayoutCount, A510_MAX_SETS);
    for (uint32_t s = 0u; s < pl->set_count; ++s) {
@@ -68,14 +70,28 @@ a510_CreatePipelineLayout(VkDevice _device,
          uint32_t b = sl->bindings[i].binding;
          if (b >= A510_MAX_BINDINGS_PER_SET)
             continue;
-         if (sl->bindings[i].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
-             sl->bindings[i].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+         VkDescriptorType dt = sl->bindings[i].type;
+         if (dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+             dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
             if (pl->num_ssbos < A510_MAX_SSBOS)
                pl->ssbo_slot[s][b] = (int8_t)(pl->num_ssbos++);
-         } else if (sl->bindings[i].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                    sl->bindings[i].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+         } else if (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                    dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
             if (pl->num_ubos < A510_MAX_UBOS)
                pl->ubo_slot[s][b] = (int8_t)(pl->num_ubos++);
+         } else if (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            if (pl->num_textures < A510_MAX_TEXTURES)
+               pl->tex_slot[s][b] = (int8_t)(pl->num_textures++);
+            if (pl->num_samplers < A510_MAX_SAMPLERS)
+               pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);
+         } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                    dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                    dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+            if (pl->num_textures < A510_MAX_TEXTURES)
+               pl->tex_slot[s][b] = (int8_t)(pl->num_textures++);
+         } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLER) {
+            if (pl->num_samplers < A510_MAX_SAMPLERS)
+               pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);
          }
       }
    }
@@ -203,6 +219,17 @@ a510_UpdateDescriptorSets(VkDevice _device,
          set->entries[w->dstBinding].range = rng;
          set->entries[w->dstBinding].cpu_ptr =
             (buf->mem && buf->mem->mapped) ? ((uint8_t *)buf->mem->mapped + buf->mem_offset + off) : NULL;
+      } else if ((w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                  w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                  w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                  w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                  w->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) &&
+                 w->pImageInfo) {
+         VK_FROM_HANDLE(a510_image_view, iv, w->pImageInfo[0].imageView);
+         VK_FROM_HANDLE(a510_sampler, samp, w->pImageInfo[0].sampler);
+         set->entries[w->dstBinding].type = w->descriptorType;
+         set->entries[w->dstBinding].image_view = iv;
+         set->entries[w->dstBinding].sampler = samp;
       }
    }
 }

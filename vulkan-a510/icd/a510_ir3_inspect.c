@@ -100,8 +100,14 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
       .shared_addr_format = nir_address_format_32bit_offset,
    };
 
+   gl_shader_stage stage = MESA_SHADER_COMPUTE;
+   if (strstr(path, ".vert.") != NULL || strstr(path, "_vert.") != NULL)
+      stage = MESA_SHADER_VERTEX;
+   else if (strstr(path, ".frag.") != NULL || strstr(path, "_frag.") != NULL)
+      stage = MESA_SHADER_FRAGMENT;
+
    nir_shader *nir = spirv_to_nir(words, (size_t)sz / 4u, NULL,
-                                  MESA_SHADER_COMPUTE, "main",
+                                  stage, "main",
                                   &spirv_opts, ir3_get_compiler_options(compiler));
    free(words);
    if (!nir) {
@@ -110,20 +116,29 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
    }
 
    printf("\n============================================================\n");
-   printf("SHADER: %s  local_size=(%u,%u,%u)\n", path,
+   printf("SHADER: %s  stage=%d local_size=(%u,%u,%u)\n", path, (int)stage,
           nir->info.workgroup_size[0], nir->info.workgroup_size[1], nir->info.workgroup_size[2]);
    printf("============================================================\n");
 
-   nir->info.num_ssbos = 1u;
+   if (stage == MESA_SHADER_COMPUTE)
+      nir->info.num_ssbos = 1u;
    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
    NIR_PASS(_, nir, nir_split_var_copies);
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
    NIR_PASS(_, nir, nir_lower_system_values);
-   nir_lower_compute_system_values_options csv_opts = { 0 };
-   NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_opts);
+   if (stage == MESA_SHADER_COMPUTE) {
+      nir_lower_compute_system_values_options csv_opts = { 0 };
+      NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_opts);
+   } else {
+      ir3_nir_lower_io_vars_to_temporaries(nir);
+      nir_assign_io_var_locations(nir, nir_var_shader_in);
+      nir_assign_io_var_locations(nir, nir_var_shader_out);
+      ir3_nir_lower_io(nir);
+   }
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const, nir_address_format_32bit_offset);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo, nir_address_format_32bit_index_offset);
-   NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
+   if (stage == MESA_SHADER_COMPUTE)
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_vk_cb, nir_metadata_control_flow, NULL);
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
@@ -167,6 +182,16 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
           lid, wgid, v->imm_state.count, cs->allocs.max_const_offset_vec4,
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4,
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4);
+   if (stage == MESA_SHADER_VERTEX) {
+      printf("VS pos_regid=0x%x vtxid0_regid=0x%x vtxid_regid=0x%x inst_regid=0x%x\n",
+             ir3_find_output_regid(v, VARYING_SLOT_POS),
+             ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE),
+             ir3_find_sysval_regid(v, SYSTEM_VALUE_VERTEX_ID),
+             ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID));
+   } else if (stage == MESA_SHADER_FRAGMENT) {
+      printf("FS color0_regid=0x%x color_mrt=%d total_in=%u\n",
+             ir3_find_output_regid(v, FRAG_RESULT_DATA0), v->color0_mrt, v->total_in);
+   }
    for (unsigned i = 0; i < v->imm_state.count; ++i)
       printf("  imm[%u] = 0x%08x\n", i, v->imm_state.values[i]);
    fflush(stdout);

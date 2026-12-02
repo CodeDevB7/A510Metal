@@ -1,0 +1,839 @@
+/* SPDX-License-Identifier: MIT */
+#include "a510_vk_private.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "vk_alloc.h"
+
+/* ---------- Format Mapping Table (Vulkan -> Adreno 510 RB / TEX / VFD / Depth) ---------- */
+
+struct a510_format_info
+a510_get_format_info(VkFormat format)
+{
+   struct a510_format_info fi = {
+      .rb_fmt = RB5_R8G8B8A8_UNORM,
+      .tex_fmt = TFMT5_8_8_8_8_UNORM,
+      .vtx_fmt = VFMT5_8_8_8_8_UNORM,
+      .depth_fmt = DEPTH5_NONE,
+      .swap = WZYX,
+      .cpp = 4u,
+      .has_alpha = true,
+   };
+
+   switch (format) {
+   /* 8-bit */
+   case VK_FORMAT_R8_UNORM:
+      fi.rb_fmt = RB5_R8_UNORM; fi.tex_fmt = TFMT5_8_UNORM; fi.vtx_fmt = VFMT5_8_UNORM;
+      fi.cpp = 1u; fi.has_alpha = false; break;
+   case VK_FORMAT_R8_SNORM:
+      fi.rb_fmt = RB5_R8_SNORM; fi.tex_fmt = TFMT5_8_SNORM; fi.vtx_fmt = VFMT5_8_SNORM;
+      fi.cpp = 1u; fi.has_alpha = false; break;
+   case VK_FORMAT_R8_UINT:
+      fi.rb_fmt = RB5_R8_UINT; fi.tex_fmt = TFMT5_8_UINT; fi.vtx_fmt = VFMT5_8_UINT;
+      fi.cpp = 1u; fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R8_SINT:
+      fi.rb_fmt = RB5_R8_SINT; fi.tex_fmt = TFMT5_8_SINT; fi.vtx_fmt = VFMT5_8_SINT;
+      fi.cpp = 1u; fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+
+   /* 16-bit */
+   case VK_FORMAT_R8G8_UNORM:
+      fi.rb_fmt = RB5_R8G8_UNORM; fi.tex_fmt = TFMT5_8_8_UNORM; fi.vtx_fmt = VFMT5_8_8_UNORM;
+      fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_R8G8_SNORM:
+      fi.rb_fmt = RB5_R8G8_SNORM; fi.tex_fmt = TFMT5_8_8_SNORM; fi.vtx_fmt = VFMT5_8_8_SNORM;
+      fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_R8G8_UINT:
+      fi.rb_fmt = RB5_R8G8_UINT; fi.tex_fmt = TFMT5_8_8_UINT; fi.vtx_fmt = VFMT5_8_8_UINT;
+      fi.cpp = 2u; fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R8G8_SINT:
+      fi.rb_fmt = RB5_R8G8_SINT; fi.tex_fmt = TFMT5_8_8_SINT; fi.vtx_fmt = VFMT5_8_8_SINT;
+      fi.cpp = 2u; fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R16_UNORM:
+      fi.rb_fmt = RB5_R16_UNORM; fi.tex_fmt = TFMT5_16_UNORM; fi.vtx_fmt = VFMT5_16_UNORM;
+      fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_R16_SNORM:
+      fi.rb_fmt = RB5_R16_SNORM; fi.tex_fmt = TFMT5_16_SNORM; fi.vtx_fmt = VFMT5_16_SNORM;
+      fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_R16_UINT:
+      fi.rb_fmt = RB5_R16_UINT; fi.tex_fmt = TFMT5_16_UINT; fi.vtx_fmt = VFMT5_16_UINT;
+      fi.cpp = 2u; fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R16_SINT:
+      fi.rb_fmt = RB5_R16_SINT; fi.tex_fmt = TFMT5_16_SINT; fi.vtx_fmt = VFMT5_16_SINT;
+      fi.cpp = 2u; fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R16_SFLOAT:
+      fi.rb_fmt = RB5_R16_FLOAT; fi.tex_fmt = TFMT5_16_FLOAT; fi.vtx_fmt = VFMT5_16_FLOAT;
+      fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_R5G6B5_UNORM_PACK16:
+      fi.rb_fmt = RB5_R5G6B5_UNORM; fi.tex_fmt = TFMT5_5_6_5_UNORM; fi.vtx_fmt = VFMT5_NONE;
+      fi.swap = WXYZ; fi.cpp = 2u; fi.has_alpha = false; break;
+   case VK_FORMAT_B5G6R5_UNORM_PACK16:
+      fi.rb_fmt = RB5_R5G6B5_UNORM; fi.tex_fmt = TFMT5_5_6_5_UNORM; fi.vtx_fmt = VFMT5_NONE;
+      fi.swap = WZYX; fi.cpp = 2u; fi.has_alpha = false; break;
+
+   /* 32-bit RGBA/BGRA */
+   case VK_FORMAT_R8G8B8A8_UNORM:
+      break;
+   case VK_FORMAT_R8G8B8A8_SRGB:
+      fi.srgb = true; break;
+   case VK_FORMAT_R8G8B8A8_SNORM:
+      fi.rb_fmt = RB5_R8G8B8A8_SNORM; fi.tex_fmt = TFMT5_8_8_8_8_SNORM; fi.vtx_fmt = VFMT5_8_8_8_8_SNORM;
+      break;
+   case VK_FORMAT_R8G8B8A8_UINT:
+      fi.rb_fmt = RB5_R8G8B8A8_UINT; fi.tex_fmt = TFMT5_8_8_8_8_UINT; fi.vtx_fmt = VFMT5_8_8_8_8_UINT;
+      fi.is_int = true; fi.is_uint = true; break;
+   case VK_FORMAT_R8G8B8A8_SINT:
+      fi.rb_fmt = RB5_R8G8B8A8_SINT; fi.tex_fmt = TFMT5_8_8_8_8_SINT; fi.vtx_fmt = VFMT5_8_8_8_8_SINT;
+      fi.is_int = true; fi.is_sint = true; break;
+   case VK_FORMAT_B8G8R8A8_UNORM:
+      fi.swap = WXYZ; break;
+   case VK_FORMAT_B8G8R8A8_SRGB:
+      fi.swap = WXYZ; fi.srgb = true; break;
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+      fi.rb_fmt = RB5_R10G10B10A2_UNORM; fi.tex_fmt = TFMT5_10_10_10_2_UNORM;
+      fi.vtx_fmt = VFMT5_10_10_10_2_UNORM; break;
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+      fi.rb_fmt = RB5_R10G10B10A2_UNORM; fi.tex_fmt = TFMT5_10_10_10_2_UNORM;
+      fi.vtx_fmt = VFMT5_10_10_10_2_UNORM; fi.swap = WXYZ; break;
+   case VK_FORMAT_R16G16_UNORM:
+      fi.rb_fmt = RB5_R16G16_UNORM; fi.tex_fmt = TFMT5_16_16_UNORM; fi.vtx_fmt = VFMT5_16_16_UNORM;
+      fi.has_alpha = false; break;
+   case VK_FORMAT_R16G16_SNORM:
+      fi.rb_fmt = RB5_R16G16_SNORM; fi.tex_fmt = TFMT5_16_16_SNORM; fi.vtx_fmt = VFMT5_16_16_SNORM;
+      fi.has_alpha = false; break;
+   case VK_FORMAT_R16G16_SFLOAT:
+      fi.rb_fmt = RB5_R16G16_FLOAT; fi.tex_fmt = TFMT5_16_16_FLOAT; fi.vtx_fmt = VFMT5_16_16_FLOAT;
+      fi.has_alpha = false; break;
+   case VK_FORMAT_R32_UINT:
+      fi.rb_fmt = RB5_R32_UINT; fi.tex_fmt = TFMT5_32_UINT; fi.vtx_fmt = VFMT5_32_UINT;
+      fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R32_SINT:
+      fi.rb_fmt = RB5_R32_SINT; fi.tex_fmt = TFMT5_32_SINT; fi.vtx_fmt = VFMT5_32_SINT;
+      fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R32_SFLOAT:
+      fi.rb_fmt = RB5_R32_FLOAT; fi.tex_fmt = TFMT5_32_FLOAT; fi.vtx_fmt = VFMT5_32_FLOAT;
+      fi.has_alpha = false; break;
+
+   /* 64-bit */
+   case VK_FORMAT_R16G16B16A16_UNORM:
+      fi.rb_fmt = RB5_R16G16B16A16_UNORM; fi.tex_fmt = TFMT5_16_16_16_16_UNORM;
+      fi.vtx_fmt = VFMT5_16_16_16_16_UNORM; fi.cpp = 8u; break;
+   case VK_FORMAT_R16G16B16A16_SFLOAT:
+      fi.rb_fmt = RB5_R16G16B16A16_FLOAT; fi.tex_fmt = TFMT5_16_16_16_16_FLOAT;
+      fi.vtx_fmt = VFMT5_16_16_16_16_FLOAT; fi.cpp = 8u; break;
+   case VK_FORMAT_R16G16B16A16_UINT:
+      fi.rb_fmt = RB5_R16G16B16A16_UINT; fi.tex_fmt = TFMT5_16_16_16_16_UINT;
+      fi.vtx_fmt = VFMT5_16_16_16_16_UINT; fi.cpp = 8u; fi.is_int = true; fi.is_uint = true; break;
+   case VK_FORMAT_R16G16B16A16_SINT:
+      fi.rb_fmt = RB5_R16G16B16A16_SINT; fi.tex_fmt = TFMT5_16_16_16_16_SINT;
+      fi.vtx_fmt = VFMT5_16_16_16_16_SINT; fi.cpp = 8u; fi.is_int = true; fi.is_sint = true; break;
+   case VK_FORMAT_R32G32_SFLOAT:
+      fi.rb_fmt = RB5_R32G32_FLOAT; fi.tex_fmt = TFMT5_32_32_FLOAT; fi.vtx_fmt = VFMT5_32_32_FLOAT;
+      fi.cpp = 8u; fi.has_alpha = false; break;
+   case VK_FORMAT_R32G32_UINT:
+      fi.rb_fmt = RB5_R32G32_UINT; fi.tex_fmt = TFMT5_32_32_UINT; fi.vtx_fmt = VFMT5_32_32_UINT;
+      fi.cpp = 8u; fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R32G32_SINT:
+      fi.rb_fmt = RB5_R32G32_SINT; fi.tex_fmt = TFMT5_32_32_SINT; fi.vtx_fmt = VFMT5_32_32_SINT;
+      fi.cpp = 8u; fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+
+   /* 96-bit (vertex attributes) */
+   case VK_FORMAT_R32G32B32_SFLOAT:
+      fi.rb_fmt = RB5_NONE; fi.tex_fmt = TFMT5_NONE; fi.vtx_fmt = VFMT5_32_32_32_FLOAT;
+      fi.cpp = 12u; fi.has_alpha = false; break;
+   case VK_FORMAT_R32G32B32_UINT:
+      fi.rb_fmt = RB5_NONE; fi.tex_fmt = TFMT5_NONE; fi.vtx_fmt = VFMT5_32_32_32_UINT;
+      fi.cpp = 12u; fi.is_int = true; fi.is_uint = true; fi.has_alpha = false; break;
+   case VK_FORMAT_R32G32B32_SINT:
+      fi.rb_fmt = RB5_NONE; fi.tex_fmt = TFMT5_NONE; fi.vtx_fmt = VFMT5_32_32_32_SINT;
+      fi.cpp = 12u; fi.is_int = true; fi.is_sint = true; fi.has_alpha = false; break;
+
+   /* 128-bit */
+   case VK_FORMAT_R32G32B32A32_SFLOAT:
+      fi.rb_fmt = RB5_R32G32B32A32_FLOAT; fi.tex_fmt = TFMT5_32_32_32_32_FLOAT;
+      fi.vtx_fmt = VFMT5_32_32_32_32_FLOAT; fi.cpp = 16u; break;
+   case VK_FORMAT_R32G32B32A32_UINT:
+      fi.rb_fmt = RB5_R32G32B32A32_UINT; fi.tex_fmt = TFMT5_32_32_32_32_UINT;
+      fi.vtx_fmt = VFMT5_32_32_32_32_UINT; fi.cpp = 16u; fi.is_int = true; fi.is_uint = true; break;
+   case VK_FORMAT_R32G32B32A32_SINT:
+      fi.rb_fmt = RB5_R32G32B32A32_SINT; fi.tex_fmt = TFMT5_32_32_32_32_SINT;
+      fi.vtx_fmt = VFMT5_32_32_32_32_SINT; fi.cpp = 16u; fi.is_int = true; fi.is_sint = true; break;
+
+   /* Depth / Stencil */
+   case VK_FORMAT_D16_UNORM:
+      fi.rb_fmt = RB5_R16_UNORM; fi.tex_fmt = TFMT5_16_UNORM; fi.vtx_fmt = VFMT5_NONE;
+      fi.depth_fmt = DEPTH5_16; fi.cpp = 2u; fi.is_depth = true; fi.has_alpha = false; break;
+   case VK_FORMAT_D32_SFLOAT:
+      fi.rb_fmt = RB5_R32_FLOAT; fi.tex_fmt = TFMT5_32_FLOAT; fi.vtx_fmt = VFMT5_NONE;
+      fi.depth_fmt = DEPTH5_32; fi.cpp = 4u; fi.is_depth = true; fi.has_alpha = false; break;
+   case VK_FORMAT_X8_D24_UNORM_PACK32:
+      fi.rb_fmt = RB5_R8G8B8A8_UNORM; fi.tex_fmt = TFMT5_X8Z24_UNORM; fi.vtx_fmt = VFMT5_NONE;
+      fi.depth_fmt = DEPTH5_24_8; fi.cpp = 4u; fi.is_depth = true; fi.has_alpha = false; break;
+   case VK_FORMAT_D24_UNORM_S8_UINT:
+      fi.rb_fmt = RB5_R8G8B8A8_UNORM; fi.tex_fmt = TFMT5_X8Z24_UNORM; fi.vtx_fmt = VFMT5_NONE;
+      fi.depth_fmt = DEPTH5_24_8; fi.cpp = 4u; fi.is_depth = true; fi.is_stencil = true; fi.has_alpha = false; break;
+   case VK_FORMAT_S8_UINT:
+      fi.rb_fmt = RB5_R8_UNORM; fi.tex_fmt = TFMT5_8_UINT; fi.vtx_fmt = VFMT5_NONE;
+      fi.depth_fmt = DEPTH5_NONE; fi.cpp = 1u; fi.is_stencil = true; fi.has_alpha = false; break;
+
+   default:
+      break;
+   }
+   return fi;
+}
+
+/* ---------- Shared Low-Level PM4 Helpers ---------- */
+
+void
+a510_emit_uche_invalidate(A510IbWriter *ib)
+{
+   a510_ib_pkt4(ib, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5u);
+   a510_ib_push(ib, 0u);
+   a510_ib_push(ib, 0u);
+   a510_ib_push(ib, 0u);
+   a510_ib_push(ib, 0u);
+   a510_ib_push(ib, 0x12u);
+}
+
+void
+a510_emit_event_write(struct a510_cmd_buffer *cmd, enum vgt_event_type evt, bool timestamp)
+{
+   a510_ib_pkt7(&cmd->ib, CP_EVENT_WRITE, timestamp ? 4u : 1u);
+   a510_ib_push(&cmd->ib, CP_EVENT_WRITE_0_EVENT(evt));
+   if (timestamp) {
+      a510_ib_addr(&cmd->ib, cmd->device->event_bo.iova);
+      a510_ib_push(&cmd->ib, 0u);
+   }
+}
+
+void
+a510_emit_mem_fill(A510IbWriter *ib, uint64_t iova, uint64_t bytes, uint32_t pattern)
+{
+   uint64_t dwords = bytes / 4u;
+   uint64_t addr = iova;
+   while (dwords > 0u) {
+      uint32_t chunk = (uint32_t)MIN2(dwords, 512u);
+      a510_ib_pkt7(ib, A510_CP_MEM_WRITE, 2u + chunk);
+      a510_ib_addr(ib, addr);
+      for (uint32_t i = 0u; i < chunk; ++i)
+         a510_ib_push(ib, pattern);
+      addr += (uint64_t)chunk * 4u;
+      dwords -= chunk;
+   }
+}
+
+/* ---------- Image Creation, Layout, & Memory Binding ---------- */
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateImage(VkDevice _device,
+                 const VkImageCreateInfo *pCreateInfo,
+                 const VkAllocationCallbacks *pAllocator,
+                 VkImage *pImage)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   struct a510_image *img =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*img), VK_OBJECT_TYPE_IMAGE);
+   if (!img)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   img->type = pCreateInfo->imageType;
+   img->format = pCreateInfo->format;
+   img->extent = pCreateInfo->extent;
+   if (img->extent.width == 0u) img->extent.width = 1u;
+   if (img->extent.height == 0u) img->extent.height = 1u;
+   if (img->extent.depth == 0u) img->extent.depth = 1u;
+   img->mip_levels = CLAMP(pCreateInfo->mipLevels, 1u, A510_MAX_MIPS);
+   img->array_layers = MAX2(pCreateInfo->arrayLayers, 1u);
+   img->samples = pCreateInfo->samples ? pCreateInfo->samples : VK_SAMPLE_COUNT_1_BIT;
+   img->tiling = pCreateInfo->tiling;
+   img->usage = pCreateInfo->usage;
+   img->fmt = a510_get_format_info(img->format);
+
+   /* Compute linear 64-byte row-aligned mip chain (compatible with Adreno 510 RB, TP, BLIT2D, IOSurface). */
+   uint32_t off = 0u;
+   for (uint32_t lvl = 0u; lvl < img->mip_levels; ++lvl) {
+      uint32_t w = MAX2(img->extent.width >> lvl, 1u);
+      uint32_t h = MAX2(img->extent.height >> lvl, 1u);
+      uint32_t d = MAX2(img->extent.depth >> lvl, 1u);
+      uint32_t pitch = align(w * (uint32_t)img->fmt.cpp, 64u);
+      uint32_t sz = align(pitch * h * d, 64u);
+      img->mips[lvl].offset = off;
+      img->mips[lvl].pitch = pitch;
+      img->mips[lvl].size = sz;
+      img->mips[lvl].width = w;
+      img->mips[lvl].height = h;
+      off += sz;
+   }
+   img->layer_stride = align(off, 4096u);
+   img->total_size = align64((uint64_t)img->layer_stride * (uint64_t)img->array_layers, 4096ull);
+
+   *pImage = a510_image_to_handle(img);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyImage(VkDevice _device, VkImage _image, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_image, img, _image);
+   if (!img)
+      return;
+   vk_object_free(&dev->vk, pAllocator, img);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_GetImageMemoryRequirements2(VkDevice _device,
+                                 const VkImageMemoryRequirementsInfo2 *pInfo,
+                                 VkMemoryRequirements2 *pMemoryRequirements)
+{
+   (void)_device;
+   VK_FROM_HANDLE(a510_image, img, pInfo->image);
+   pMemoryRequirements->memoryRequirements = (VkMemoryRequirements){
+      .size = img->total_size ? img->total_size : 4096ull,
+      .alignment = 4096ull,
+      .memoryTypeBits = 1u,
+   };
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_BindImageMemory2(VkDevice _device,
+                      uint32_t bindInfoCount,
+                      const VkBindImageMemoryInfo *pBindInfos)
+{
+   (void)_device;
+   for (uint32_t i = 0u; i < bindInfoCount; ++i) {
+      VK_FROM_HANDLE(a510_image, img, pBindInfos[i].image);
+      VK_FROM_HANDLE(a510_device_memory, mem, pBindInfos[i].memory);
+      img->mem = mem;
+      img->mem_offset = pBindInfos[i].memoryOffset;
+      img->iova = mem->bo.iova + img->mem_offset;
+   }
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_GetImageSubresourceLayout(VkDevice _device,
+                               VkImage _image,
+                               const VkImageSubresource *pSubresource,
+                               VkSubresourceLayout *pLayout)
+{
+   (void)_device;
+   VK_FROM_HANDLE(a510_image, img, _image);
+   uint32_t lvl = MIN2(pSubresource->mipLevel, img->mip_levels - 1u);
+   uint32_t layer = MIN2(pSubresource->arrayLayer, img->array_layers - 1u);
+   pLayout->offset = (uint64_t)layer * img->layer_stride + img->mips[lvl].offset;
+   pLayout->size = img->mips[lvl].size;
+   pLayout->rowPitch = img->mips[lvl].pitch;
+   pLayout->arrayPitch = img->layer_stride;
+   pLayout->depthPitch = (uint64_t)img->mips[lvl].pitch * img->mips[lvl].height;
+}
+
+/* ---------- Image View (A5XX_TEX_CONST_0..11) ---------- */
+
+static enum a5xx_tex_swiz
+a510_swiz_comp(VkComponentSwizzle sw, enum a5xx_tex_swiz identity, bool bgra)
+{
+   if (sw == VK_COMPONENT_SWIZZLE_IDENTITY) {
+      if (bgra) {
+         if (identity == A5XX_TEX_X) return A5XX_TEX_Z;
+         if (identity == A5XX_TEX_Z) return A5XX_TEX_X;
+      }
+      return identity;
+   }
+   switch (sw) {
+   case VK_COMPONENT_SWIZZLE_ZERO: return A5XX_TEX_ZERO;
+   case VK_COMPONENT_SWIZZLE_ONE:  return A5XX_TEX_ONE;
+   case VK_COMPONENT_SWIZZLE_R:    return bgra ? A5XX_TEX_Z : A5XX_TEX_X;
+   case VK_COMPONENT_SWIZZLE_G:    return A5XX_TEX_Y;
+   case VK_COMPONENT_SWIZZLE_B:    return bgra ? A5XX_TEX_X : A5XX_TEX_Z;
+   case VK_COMPONENT_SWIZZLE_A:    return A5XX_TEX_W;
+   default:                        return identity;
+   }
+}
+
+static enum a5xx_tex_type
+a510_tex_type(VkImageViewType t)
+{
+   switch (t) {
+   case VK_IMAGE_VIEW_TYPE_1D:
+   case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+      return A5XX_TEX_1D;
+   case VK_IMAGE_VIEW_TYPE_3D:
+      return A5XX_TEX_3D;
+   case VK_IMAGE_VIEW_TYPE_CUBE:
+   case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
+      return A5XX_TEX_2D; /* cube sampled as 2D array on simple path */
+   default:
+      return A5XX_TEX_2D;
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateImageView(VkDevice _device,
+                     const VkImageViewCreateInfo *pCreateInfo,
+                     const VkAllocationCallbacks *pAllocator,
+                     VkImageView *pView)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_image, img, pCreateInfo->image);
+
+   struct a510_image_view *iv =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*iv), VK_OBJECT_TYPE_IMAGE_VIEW);
+   if (!iv)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   iv->image = img;
+   iv->view_type = pCreateInfo->viewType;
+   iv->format = pCreateInfo->format ? pCreateInfo->format : img->format;
+   iv->fmt = a510_get_format_info(iv->format);
+   iv->range = pCreateInfo->subresourceRange;
+
+   uint32_t base_mip = MIN2(iv->range.baseMipLevel, img->mip_levels - 1u);
+   uint32_t mip_cnt = (iv->range.levelCount == VK_REMAINING_MIP_LEVELS)
+                         ? (img->mip_levels - base_mip)
+                         : MIN2(iv->range.levelCount, img->mip_levels - base_mip);
+   if (mip_cnt == 0u) mip_cnt = 1u;
+
+   uint32_t base_layer = MIN2(iv->range.baseArrayLayer, img->array_layers - 1u);
+   uint32_t layer_cnt = (iv->range.layerCount == VK_REMAINING_ARRAY_LAYERS)
+                           ? (img->array_layers - base_layer)
+                           : MIN2(iv->range.layerCount, img->array_layers - base_layer);
+   if (layer_cnt == 0u) layer_cnt = 1u;
+
+   iv->base_width = img->mips[base_mip].width;
+   iv->base_height = img->mips[base_mip].height;
+   iv->pitch = img->mips[base_mip].pitch;
+   iv->layer_stride = img->layer_stride;
+   iv->offset = (uint64_t)base_layer * img->layer_stride + img->mips[base_mip].offset;
+
+   bool bgra = (iv->fmt.swap == WXYZ);
+   const VkComponentMapping *c = &pCreateInfo->components;
+   enum a5xx_tex_swiz sx = a510_swiz_comp(c->r, A5XX_TEX_X, bgra);
+   enum a5xx_tex_swiz sy = a510_swiz_comp(c->g, A5XX_TEX_Y, bgra);
+   enum a5xx_tex_swiz sz = a510_swiz_comp(c->b, A5XX_TEX_Z, bgra);
+   enum a5xx_tex_swiz sw = a510_swiz_comp(c->a, A5XX_TEX_W, bgra);
+
+   iv->texconst[0] =
+      A5XX_TEX_CONST_0_TILE_MODE(TILE5_LINEAR) |
+      A5XX_TEX_CONST_0_FMT(iv->fmt.tex_fmt) |
+      A5XX_TEX_CONST_0_SAMPLES(MSAA_ONE) |
+      A5XX_TEX_CONST_0_SWIZ_X(sx) |
+      A5XX_TEX_CONST_0_SWIZ_Y(sy) |
+      A5XX_TEX_CONST_0_SWIZ_Z(sz) |
+      A5XX_TEX_CONST_0_SWIZ_W(sw) |
+      A5XX_TEX_CONST_0_MIPLVLS(mip_cnt - 1u) |
+      COND(iv->fmt.srgb, A5XX_TEX_CONST_0_SRGB);
+
+   iv->texconst[1] =
+      A5XX_TEX_CONST_1_WIDTH(iv->base_width) |
+      A5XX_TEX_CONST_1_HEIGHT(iv->base_height);
+
+   iv->texconst[2] =
+      A5XX_TEX_CONST_2_PITCHALIGN(0u) | /* 2^(0+6) = 64 bytes */
+      A5XX_TEX_CONST_2_PITCH(iv->pitch) |
+      A5XX_TEX_CONST_2_TYPE(a510_tex_type(iv->view_type));
+
+   iv->texconst[3] = A5XX_TEX_CONST_3_ARRAY_PITCH(iv->layer_stride);
+   /* texconst[4..5] filled with live image->iova + iv->offset at draw time */
+   iv->texconst[5] = A5XX_TEX_CONST_5_DEPTH(
+      (iv->view_type == VK_IMAGE_VIEW_TYPE_3D)
+         ? MAX2(img->extent.depth >> base_mip, 1u)
+         : layer_cnt);
+
+   *pView = a510_image_view_to_handle(iv);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyImageView(VkDevice _device, VkImageView _view, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_image_view, iv, _view);
+   if (!iv)
+      return;
+   vk_object_free(&dev->vk, pAllocator, iv);
+}
+
+/* ---------- Sampler (A5XX_TEX_SAMP_0..3) ---------- */
+
+static enum a5xx_tex_clamp
+a510_wrap(VkSamplerAddressMode m, bool *needs_border)
+{
+   switch (m) {
+   case VK_SAMPLER_ADDRESS_MODE_REPEAT:               return A5XX_TEX_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT:      return A5XX_TEX_MIRROR_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE:        return A5XX_TEX_CLAMP_TO_EDGE;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER:
+      *needs_border = true;
+      return A5XX_TEX_CLAMP_TO_BORDER;
+   case VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE: return A5XX_TEX_MIRROR_CLAMP;
+   default:                                           return A5XX_TEX_CLAMP_TO_EDGE;
+   }
+}
+
+static enum a5xx_tex_filter
+a510_filter(VkFilter f)
+{
+   return (f == VK_FILTER_LINEAR) ? A5XX_TEX_LINEAR : A5XX_TEX_NEAREST;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateSampler(VkDevice _device,
+                   const VkSamplerCreateInfo *pCreateInfo,
+                   const VkAllocationCallbacks *pAllocator,
+                   VkSampler *pSampler)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   struct a510_sampler *s =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*s), VK_OBJECT_TYPE_SAMPLER);
+   if (!s)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   bool miplinear = (pCreateInfo->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR);
+   s->texsamp[0] =
+      COND(miplinear, A5XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR) |
+      A5XX_TEX_SAMP_0_XY_MAG(a510_filter(pCreateInfo->magFilter)) |
+      A5XX_TEX_SAMP_0_XY_MIN(a510_filter(pCreateInfo->minFilter)) |
+      A5XX_TEX_SAMP_0_WRAP_S(a510_wrap(pCreateInfo->addressModeU, &s->needs_border)) |
+      A5XX_TEX_SAMP_0_WRAP_T(a510_wrap(pCreateInfo->addressModeV, &s->needs_border)) |
+      A5XX_TEX_SAMP_0_WRAP_R(a510_wrap(pCreateInfo->addressModeW, &s->needs_border)) |
+      A5XX_TEX_SAMP_0_LOD_BIAS(CLAMP(pCreateInfo->mipLodBias, -16.0f, 15.99f));
+
+   float min_lod = CLAMP(pCreateInfo->minLod, 0.0f, 14.0f);
+   float max_lod = CLAMP(pCreateInfo->maxLod, min_lod, 14.0f);
+   s->texsamp[1] =
+      COND(pCreateInfo->unnormalizedCoordinates, A5XX_TEX_SAMP_1_UNNORM_COORDS) |
+      A5XX_TEX_SAMP_1_MIN_LOD(min_lod) |
+      A5XX_TEX_SAMP_1_MAX_LOD(max_lod);
+   if (pCreateInfo->compareEnable)
+      s->texsamp[1] |= A5XX_TEX_SAMP_1_COMPARE_FUNC((enum adreno_compare_func)pCreateInfo->compareOp);
+
+   s->texsamp[2] = 0u;
+   s->texsamp[3] = 0u;
+
+   *pSampler = a510_sampler_to_handle(s);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroySampler(VkDevice _device, VkSampler _sampler, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_sampler, s, _sampler);
+   if (!s)
+      return;
+   vk_object_free(&dev->vk, pAllocator, s);
+}
+
+/* ---------- Hardware 2D Blit & Clear Commands (Adreno 510 BLIT2D) ---------- */
+
+static void
+a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
+                       enum a5xx_color_fmt sfmt, enum a3xx_color_swap sswap,
+                       uint64_t src_iova, uint32_t src_pitch, uint32_t src_array_pitch,
+                       uint32_t sx1, uint32_t sy1, uint32_t sx2, uint32_t sy2,
+                       enum a5xx_color_fmt dfmt, enum a3xx_color_swap dswap,
+                       uint64_t dst_iova, uint32_t dst_pitch, uint32_t dst_array_pitch,
+                       uint32_t dx1, uint32_t dy1, uint32_t dx2, uint32_t dy2,
+                       bool linear_filter)
+{
+   A510IbWriter *ib = &cmd->ib;
+   bool is_scale = ((sx2 - sx1) != (dx2 - dx1)) || ((sy2 - sy1) != (dy2 - dy1));
+
+   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_uche_invalidate(ib);
+   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+
+   a510_ib_pkt4(ib, REG_A5XX_RB_2D_BLIT_CNTL, 1u);
+   a510_ib_push(ib, 0x86000000u | COND(linear_filter && is_scale, 1u << 22));
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_2D_BLIT_CNTL, 1u);
+   a510_ib_push(ib, 0x86000000u | COND(linear_filter && is_scale, 1u << 22));
+
+   a510_ib_pkt7(ib, CP_SET_RENDER_MODE, 1u);
+   a510_ib_push(ib, CP_SET_RENDER_MODE_0_MODE(BLIT2D));
+
+   /* Source */
+   a510_ib_pkt4(ib, REG_A5XX_RB_2D_SRC_INFO, 9u);
+   a510_ib_push(ib, A5XX_RB_2D_SRC_INFO_COLOR_FORMAT(sfmt) |
+                    A5XX_RB_2D_SRC_INFO_TILE_MODE(TILE5_LINEAR) |
+                    A5XX_RB_2D_SRC_INFO_COLOR_SWAP(sswap));
+   a510_ib_addr(ib, src_iova);
+   a510_ib_push(ib, A5XX_RB_2D_SRC_SIZE_PITCH(src_pitch) |
+                    A5XX_RB_2D_SRC_SIZE_ARRAY_PITCH(MAX2(src_array_pitch, 128u)));
+   for (int i = 0; i < 5; ++i) a510_ib_push(ib, 0u);
+
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_2D_SRC_INFO, 1u);
+   a510_ib_push(ib, A5XX_GRAS_2D_SRC_INFO_COLOR_FORMAT(sfmt) |
+                    A5XX_GRAS_2D_SRC_INFO_COLOR_SWAP(sswap));
+
+   /* Destination */
+   a510_ib_pkt4(ib, REG_A5XX_RB_2D_DST_INFO, 9u);
+   a510_ib_push(ib, A5XX_RB_2D_DST_INFO_COLOR_FORMAT(dfmt) |
+                    A5XX_RB_2D_DST_INFO_TILE_MODE(TILE5_LINEAR) |
+                    A5XX_RB_2D_DST_INFO_COLOR_SWAP(dswap));
+   a510_ib_addr(ib, dst_iova);
+   a510_ib_push(ib, A5XX_RB_2D_DST_SIZE_PITCH(dst_pitch) |
+                    A5XX_RB_2D_DST_SIZE_ARRAY_PITCH(MAX2(dst_array_pitch, 128u)));
+   for (int i = 0; i < 5; ++i) a510_ib_push(ib, 0u);
+
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_2D_DST_INFO, 1u);
+   a510_ib_push(ib, A5XX_GRAS_2D_DST_INFO_COLOR_FORMAT(dfmt) |
+                    A5XX_GRAS_2D_DST_INFO_COLOR_SWAP(dswap));
+
+   a510_ib_pkt7(ib, CP_BLIT, 5u);
+   a510_ib_push(ib, CP_BLIT_0_OP(is_scale ? BLIT_OP_SCALE : BLIT_OP_COPY));
+   a510_ib_push(ib, CP_BLIT_1_SRC_X1(sx1) | CP_BLIT_1_SRC_Y1(sy1));
+   a510_ib_push(ib, CP_BLIT_2_SRC_X2(sx2) | CP_BLIT_2_SRC_Y2(sy2));
+   a510_ib_push(ib, CP_BLIT_3_DST_X1(dx1) | CP_BLIT_3_DST_Y1(dy1));
+   a510_ib_push(ib, CP_BLIT_4_DST_X2(dx2) | CP_BLIT_4_DST_Y2(dy2));
+
+   a510_ib_pkt7(ib, CP_SET_RENDER_MODE, 1u);
+   a510_ib_push(ib, CP_SET_RENDER_MODE_0_MODE(END2D));
+
+   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+   a510_emit_uche_invalidate(ib);
+   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+}
+
+static void
+a510_emit_row_copy_m2m(A510IbWriter *ib, uint64_t src_addr, uint64_t dst_addr, uint32_t row_bytes)
+{
+   uint32_t dwords = row_bytes / 4u;
+   for (uint32_t i = 0u; i < dwords; ++i) {
+      a510_ib_pkt7(ib, CP_MEM_TO_MEM, 5u);
+      a510_ib_push(ib, 0u);
+      a510_ib_addr(ib, dst_addr + (uint64_t)i * 4u);
+      a510_ib_addr(ib, src_addr + (uint64_t)i * 4u);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+                           const VkCopyBufferToImageInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, pInfo->srcBuffer);
+   VK_FROM_HANDLE(a510_image, img, pInfo->dstImage);
+
+   for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
+      const VkBufferImageCopy2 *reg = &pInfo->pRegions[r];
+      uint32_t lvl = MIN2(reg->imageSubresource.mipLevel, img->mip_levels - 1u);
+      uint32_t layer = MIN2(reg->imageSubresource.baseArrayLayer, img->array_layers - 1u);
+      uint32_t cpp = img->fmt.cpp;
+      uint32_t buf_row_texels = reg->bufferRowLength ? reg->bufferRowLength : reg->imageExtent.width;
+      uint32_t buf_pitch = buf_row_texels * cpp;
+      uint32_t dst_pitch = img->mips[lvl].pitch;
+      uint64_t src_base = buf->iova + reg->bufferOffset;
+      uint64_t dst_base = img->iova + (uint64_t)layer * img->layer_stride + img->mips[lvl].offset;
+
+      if ((src_base & 63ull) == 0ull && (buf_pitch & 63u) == 0u &&
+          img->fmt.rb_fmt != RB5_NONE && reg->imageExtent.width > 0u && reg->imageExtent.height > 0u) {
+         a510_emit_2d_blit_rect(
+            cmd, img->fmt.rb_fmt, WZYX, src_base, buf_pitch, buf_pitch * reg->imageExtent.height,
+            0u, 0u, reg->imageExtent.width - 1u, reg->imageExtent.height - 1u,
+            img->fmt.rb_fmt, WZYX, dst_base, dst_pitch, img->layer_stride,
+            (uint32_t)reg->imageOffset.x, (uint32_t)reg->imageOffset.y,
+            (uint32_t)reg->imageOffset.x + reg->imageExtent.width - 1u,
+            (uint32_t)reg->imageOffset.y + reg->imageExtent.height - 1u,
+            false);
+      } else {
+         uint32_t row_bytes = align(reg->imageExtent.width * cpp, 4u);
+         for (uint32_t y = 0u; y < reg->imageExtent.height; ++y) {
+            uint64_t sa = src_base + (uint64_t)y * buf_pitch;
+            uint64_t da = dst_base + (uint64_t)((uint32_t)reg->imageOffset.y + y) * dst_pitch +
+                          (uint64_t)(uint32_t)reg->imageOffset.x * cpp;
+            a510_emit_row_copy_m2m(&cmd->ib, sa, da, row_bytes);
+         }
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+                           const VkCopyImageToBufferInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_image, img, pInfo->srcImage);
+   VK_FROM_HANDLE(a510_buffer, buf, pInfo->dstBuffer);
+
+   for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
+      const VkBufferImageCopy2 *reg = &pInfo->pRegions[r];
+      uint32_t lvl = MIN2(reg->imageSubresource.mipLevel, img->mip_levels - 1u);
+      uint32_t layer = MIN2(reg->imageSubresource.baseArrayLayer, img->array_layers - 1u);
+      uint32_t cpp = img->fmt.cpp;
+      uint32_t buf_row_texels = reg->bufferRowLength ? reg->bufferRowLength : reg->imageExtent.width;
+      uint32_t buf_pitch = buf_row_texels * cpp;
+      uint32_t src_pitch = img->mips[lvl].pitch;
+      uint64_t src_base = img->iova + (uint64_t)layer * img->layer_stride + img->mips[lvl].offset;
+      uint64_t dst_base = buf->iova + reg->bufferOffset;
+
+      if ((dst_base & 63ull) == 0ull && (buf_pitch & 63u) == 0u &&
+          img->fmt.rb_fmt != RB5_NONE && reg->imageExtent.width > 0u && reg->imageExtent.height > 0u) {
+         a510_emit_2d_blit_rect(
+            cmd, img->fmt.rb_fmt, WZYX, src_base, src_pitch, img->layer_stride,
+            (uint32_t)reg->imageOffset.x, (uint32_t)reg->imageOffset.y,
+            (uint32_t)reg->imageOffset.x + reg->imageExtent.width - 1u,
+            (uint32_t)reg->imageOffset.y + reg->imageExtent.height - 1u,
+            img->fmt.rb_fmt, WZYX, dst_base, buf_pitch, buf_pitch * reg->imageExtent.height,
+            0u, 0u, reg->imageExtent.width - 1u, reg->imageExtent.height - 1u,
+            false);
+      } else {
+         uint32_t row_bytes = align(reg->imageExtent.width * cpp, 4u);
+         for (uint32_t y = 0u; y < reg->imageExtent.height; ++y) {
+            uint64_t sa = src_base + (uint64_t)((uint32_t)reg->imageOffset.y + y) * src_pitch +
+                          (uint64_t)(uint32_t)reg->imageOffset.x * cpp;
+            uint64_t da = dst_base + (uint64_t)y * buf_pitch;
+            a510_emit_row_copy_m2m(&cmd->ib, sa, da, row_bytes);
+         }
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdCopyImage2(VkCommandBuffer commandBuffer, const VkCopyImageInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_image, src, pInfo->srcImage);
+   VK_FROM_HANDLE(a510_image, dst, pInfo->dstImage);
+
+   for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
+      const VkImageCopy2 *reg = &pInfo->pRegions[r];
+      if (reg->extent.width == 0u || reg->extent.height == 0u)
+         continue;
+      uint32_t slvl = MIN2(reg->srcSubresource.mipLevel, src->mip_levels - 1u);
+      uint32_t dlvl = MIN2(reg->dstSubresource.mipLevel, dst->mip_levels - 1u);
+      uint32_t slay = MIN2(reg->srcSubresource.baseArrayLayer, src->array_layers - 1u);
+      uint32_t dlay = MIN2(reg->dstSubresource.baseArrayLayer, dst->array_layers - 1u);
+      uint64_t s_iova = src->iova + (uint64_t)slay * src->layer_stride + src->mips[slvl].offset;
+      uint64_t d_iova = dst->iova + (uint64_t)dlay * dst->layer_stride + dst->mips[dlvl].offset;
+
+      a510_emit_2d_blit_rect(
+         cmd, src->fmt.rb_fmt, WZYX, s_iova, src->mips[slvl].pitch, src->layer_stride,
+         (uint32_t)reg->srcOffset.x, (uint32_t)reg->srcOffset.y,
+         (uint32_t)reg->srcOffset.x + reg->extent.width - 1u,
+         (uint32_t)reg->srcOffset.y + reg->extent.height - 1u,
+         dst->fmt.rb_fmt, WZYX, d_iova, dst->mips[dlvl].pitch, dst->layer_stride,
+         (uint32_t)reg->dstOffset.x, (uint32_t)reg->dstOffset.y,
+         (uint32_t)reg->dstOffset.x + reg->extent.width - 1u,
+         (uint32_t)reg->dstOffset.y + reg->extent.height - 1u,
+         false);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_image, src, pInfo->srcImage);
+   VK_FROM_HANDLE(a510_image, dst, pInfo->dstImage);
+
+   for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
+      const VkImageBlit2 *reg = &pInfo->pRegions[r];
+      uint32_t slvl = MIN2(reg->srcSubresource.mipLevel, src->mip_levels - 1u);
+      uint32_t dlvl = MIN2(reg->dstSubresource.mipLevel, dst->mip_levels - 1u);
+      uint32_t slay = MIN2(reg->srcSubresource.baseArrayLayer, src->array_layers - 1u);
+      uint32_t dlay = MIN2(reg->dstSubresource.baseArrayLayer, dst->array_layers - 1u);
+      uint64_t s_iova = src->iova + (uint64_t)slay * src->layer_stride + src->mips[slvl].offset;
+      uint64_t d_iova = dst->iova + (uint64_t)dlay * dst->layer_stride + dst->mips[dlvl].offset;
+
+      uint32_t sx1 = (uint32_t)MIN2(reg->srcOffsets[0].x, reg->srcOffsets[1].x);
+      uint32_t sy1 = (uint32_t)MIN2(reg->srcOffsets[0].y, reg->srcOffsets[1].y);
+      uint32_t sx2 = (uint32_t)MAX2(MAX2(reg->srcOffsets[0].x, reg->srcOffsets[1].x) - 1, (int32_t)sx1);
+      uint32_t sy2 = (uint32_t)MAX2(MAX2(reg->srcOffsets[0].y, reg->srcOffsets[1].y) - 1, (int32_t)sy1);
+      uint32_t dx1 = (uint32_t)MIN2(reg->dstOffsets[0].x, reg->dstOffsets[1].x);
+      uint32_t dy1 = (uint32_t)MIN2(reg->dstOffsets[0].y, reg->dstOffsets[1].y);
+      uint32_t dx2 = (uint32_t)MAX2(MAX2(reg->dstOffsets[0].x, reg->dstOffsets[1].x) - 1, (int32_t)dx1);
+      uint32_t dy2 = (uint32_t)MAX2(MAX2(reg->dstOffsets[0].y, reg->dstOffsets[1].y) - 1, (int32_t)dy1);
+
+      a510_emit_2d_blit_rect(
+         cmd, src->fmt.rb_fmt, src->fmt.swap, s_iova, src->mips[slvl].pitch, src->layer_stride,
+         sx1, sy1, sx2, sy2,
+         dst->fmt.rb_fmt, dst->fmt.swap, d_iova, dst->mips[dlvl].pitch, dst->layer_stride,
+         dx1, dy1, dx2, dy2,
+         pInfo->filter == VK_FILTER_LINEAR);
+   }
+}
+
+static uint32_t
+a510_pack_clear_color_32(const struct a510_format_info *fi, const VkClearColorValue *c)
+{
+   if (fi->is_uint)
+      return c->uint32[0];
+   if (fi->is_sint)
+      return (uint32_t)c->int32[0];
+   uint32_t r = (uint32_t)(CLAMP(c->float32[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+   uint32_t g = (uint32_t)(CLAMP(c->float32[1], 0.0f, 1.0f) * 255.0f + 0.5f);
+   uint32_t b = (uint32_t)(CLAMP(c->float32[2], 0.0f, 1.0f) * 255.0f + 0.5f);
+   uint32_t a = (uint32_t)(CLAMP(c->float32[3], 0.0f, 1.0f) * 255.0f + 0.5f);
+   if (fi->swap == WXYZ)
+      return (a << 24) | (r << 16) | (g << 8) | b; /* BGRA8 */
+   return (a << 24) | (b << 16) | (g << 8) | r;    /* RGBA8 */
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdClearColorImage(VkCommandBuffer commandBuffer,
+                        VkImage _image,
+                        VkImageLayout imageLayout,
+                        const VkClearColorValue *pColor,
+                        uint32_t rangeCount,
+                        const VkImageSubresourceRange *pRanges)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_image, img, _image);
+   (void)imageLayout;
+
+   uint32_t pat = a510_pack_clear_color_32(&img->fmt, pColor);
+   for (uint32_t r = 0u; r < rangeCount; ++r) {
+      uint32_t base_mip = MIN2(pRanges[r].baseMipLevel, img->mip_levels - 1u);
+      uint32_t mip_cnt = (pRanges[r].levelCount == VK_REMAINING_MIP_LEVELS)
+                            ? (img->mip_levels - base_mip)
+                            : MIN2(pRanges[r].levelCount, img->mip_levels - base_mip);
+      uint32_t base_layer = MIN2(pRanges[r].baseArrayLayer, img->array_layers - 1u);
+      uint32_t layer_cnt = (pRanges[r].layerCount == VK_REMAINING_ARRAY_LAYERS)
+                              ? (img->array_layers - base_layer)
+                              : MIN2(pRanges[r].layerCount, img->array_layers - base_layer);
+      for (uint32_t l = 0u; l < layer_cnt; ++l) {
+         for (uint32_t m = 0u; m < mip_cnt; ++m) {
+            uint64_t addr = img->iova + (uint64_t)(base_layer + l) * img->layer_stride +
+                            img->mips[base_mip + m].offset;
+            a510_emit_mem_fill(&cmd->ib, addr, img->mips[base_mip + m].size, pat);
+         }
+      }
+   }
+   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_uche_invalidate(&cmd->ib);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+                               VkImage _image,
+                               VkImageLayout imageLayout,
+                               const VkClearDepthStencilValue *pDepthStencil,
+                               uint32_t rangeCount,
+                               const VkImageSubresourceRange *pRanges)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_image, img, _image);
+   (void)imageLayout;
+
+   uint32_t pat = 0u;
+   if (img->fmt.depth_fmt == DEPTH5_32) {
+      memcpy(&pat, &pDepthStencil->depth, sizeof(pat));
+   } else if (img->fmt.depth_fmt == DEPTH5_16) {
+      uint32_t z16 = (uint32_t)(CLAMP(pDepthStencil->depth, 0.0f, 1.0f) * 65535.0f + 0.5f);
+      pat = (z16 << 16) | z16;
+   } else {
+      uint32_t z24 = (uint32_t)(CLAMP(pDepthStencil->depth, 0.0f, 1.0f) * 16777215.0f + 0.5f);
+      pat = (z24 & 0xFFFFFFu) | ((pDepthStencil->stencil & 0xFFu) << 24);
+   }
+
+   for (uint32_t r = 0u; r < rangeCount; ++r) {
+      uint32_t base_mip = MIN2(pRanges[r].baseMipLevel, img->mip_levels - 1u);
+      uint32_t base_layer = MIN2(pRanges[r].baseArrayLayer, img->array_layers - 1u);
+      uint64_t addr = img->iova + (uint64_t)base_layer * img->layer_stride + img->mips[base_mip].offset;
+      a510_emit_mem_fill(&cmd->ib, addr, img->mips[base_mip].size, pat);
+   }
+   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_uche_invalidate(&cmd->ib);
+}

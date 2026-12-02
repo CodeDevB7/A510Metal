@@ -28,6 +28,9 @@
 #include "common/freedreno_dev_info.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_shader.h"
+#include "a5xx.xml.h"
+#include "adreno_pm4.xml.h"
+#include "adreno_common.xml.h"
 
 #include "../a510_knl.h"
 #include "../a510_knl_darwin.h"
@@ -36,12 +39,51 @@
 
 #include "a510_entrypoints.h"
 
+#ifndef COND
+#define COND(bool, val) ((bool) ? (val) : 0u)
+#endif
+#ifndef regid
+#define regid(num, comp) (((num) << 2) | ((comp) & 0x3u))
+#endif
+#ifndef VALIDREG
+#define VALIDREG(r) ((r) != regid(63, 0))
+#endif
+#ifndef CONDREG
+#define CONDREG(r, val) COND(VALIDREG(r), (val))
+#endif
+
 #define A510_MAX_SETS               4u
 #define A510_MAX_BINDINGS_PER_SET   16u
 #define A510_MAX_SSBOS              16u
 #define A510_MAX_UBOS               16u
+#define A510_MAX_TEXTURES           16u
+#define A510_MAX_SAMPLERS           16u
+#define A510_MAX_VERTEX_BINDINGS    16u
+#define A510_MAX_VERTEX_ATTRIBS     16u
+#define A510_MAX_COLOR_ATTACHMENTS  8u
+#define A510_MAX_RP_ATTACHMENTS     10u
+#define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
-#define A510_CMD_BO_BYTES           (256u * 1024u) /* 256 KiB per command IB */
+#define A510_CMD_BO_BYTES           (512u * 1024u) /* 512 KiB per command IB */
+
+struct a510_image_view;
+struct a510_sampler;
+
+struct a510_format_info {
+   enum a5xx_color_fmt rb_fmt;
+   enum a5xx_tex_fmt tex_fmt;
+   enum a5xx_vtx_fmt vtx_fmt;
+   enum a5xx_depth_format depth_fmt;
+   enum a3xx_color_swap swap;
+   uint8_t cpp;
+   bool srgb;
+   bool is_depth;
+   bool is_stencil;
+   bool is_int;
+   bool is_sint;
+   bool is_uint;
+   bool has_alpha;
+};
 
 struct a510_instance {
    struct vk_instance vk;
@@ -69,6 +111,7 @@ struct a510_device {
    struct ir3_compiler *compiler;
    A510DarwinConn *darwin_conn;
    A510KnlDevice knl;
+   A510KnlBo event_bo; /* 4 KiB scratch BO for CP_EVENT_WRITE timestamps */
    simple_mtx_t submit_mtx;
    uint64_t last_submitted_fence;
 };
@@ -94,6 +137,80 @@ struct a510_buffer {
    uint64_t iova;
 };
 
+struct a510_image_mip {
+   uint32_t offset;
+   uint32_t pitch;
+   uint32_t size;
+   uint32_t width;
+   uint32_t height;
+};
+
+struct a510_image {
+   struct vk_object_base base;
+   VkImageType type;
+   VkFormat format;
+   VkExtent3D extent;
+   uint32_t mip_levels;
+   uint32_t array_layers;
+   VkSampleCountFlagBits samples;
+   VkImageTiling tiling;
+   VkImageUsageFlags usage;
+   struct a510_format_info fmt;
+   struct a510_image_mip mips[A510_MAX_MIPS];
+   uint32_t layer_stride;
+   uint64_t total_size;
+   struct a510_device_memory *mem;
+   uint64_t mem_offset;
+   uint64_t iova;
+};
+
+struct a510_image_view {
+   struct vk_object_base base;
+   struct a510_image *image;
+   VkImageViewType view_type;
+   VkFormat format;
+   struct a510_format_info fmt;
+   VkImageSubresourceRange range;
+   uint32_t base_width;
+   uint32_t base_height;
+   uint32_t pitch;
+   uint32_t layer_stride;
+   uint64_t offset;
+   uint32_t texconst[12];
+};
+
+struct a510_sampler {
+   struct vk_object_base base;
+   uint32_t texsamp[4];
+   bool needs_border;
+};
+
+struct a510_rp_attachment {
+   VkFormat format;
+   VkAttachmentLoadOp load_op;
+   VkAttachmentStoreOp store_op;
+   VkAttachmentLoadOp stencil_load_op;
+   VkAttachmentStoreOp stencil_store_op;
+};
+
+struct a510_render_pass {
+   struct vk_object_base base;
+   uint32_t attachment_count;
+   struct a510_rp_attachment attachments[A510_MAX_RP_ATTACHMENTS];
+   uint32_t color_count;
+   uint32_t color_attachments[A510_MAX_COLOR_ATTACHMENTS];
+   uint32_t depth_attachment; /* VK_ATTACHMENT_UNUSED if none */
+};
+
+struct a510_framebuffer {
+   struct vk_object_base base;
+   uint32_t width;
+   uint32_t height;
+   uint32_t layers;
+   uint32_t attachment_count;
+   struct a510_image_view *attachments[A510_MAX_RP_ATTACHMENTS];
+};
+
 struct a510_descriptor_binding {
    uint32_t binding;
    VkDescriptorType type;
@@ -112,11 +229,15 @@ struct a510_pipeline_layout {
    uint32_t set_count;
    struct a510_descriptor_set_layout *sets[A510_MAX_SETS];
    uint32_t push_const_size;
-   /* Flat SSBO / UBO slot map: [set][binding] -> slot index (or -1) */
+   /* Flat resource slot maps: [set][binding] -> slot index (or -1) */
    int8_t ssbo_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    int8_t ubo_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
+   int8_t tex_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
+   int8_t samp_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    uint32_t num_ssbos;
    uint32_t num_ubos;
+   uint32_t num_textures;
+   uint32_t num_samplers;
 };
 
 struct a510_descriptor_entry {
@@ -124,6 +245,8 @@ struct a510_descriptor_entry {
    uint64_t iova;
    uint64_t range;
    void *cpu_ptr;
+   struct a510_image_view *image_view;
+   struct a510_sampler *sampler;
 };
 
 struct a510_descriptor_set {
@@ -137,15 +260,74 @@ struct a510_descriptor_pool {
    struct list_head sets;
 };
 
+struct a510_vertex_binding {
+   uint32_t binding;
+   uint32_t stride;
+   VkVertexInputRate input_rate;
+};
+
+struct a510_vertex_attrib {
+   uint32_t location;
+   uint32_t binding;
+   VkFormat format;
+   uint32_t offset;
+};
+
 struct a510_pipeline {
    struct vk_object_base base;
+   bool is_graphics;
    struct a510_pipeline_layout *layout;
+
+   /* Compute shader state */
    struct ir3_shader *shader;
    struct ir3_shader_variant *variant;
    A510KnlBo shader_bo;
    uint32_t local_size[3];
    uint32_t push_const_base_vec4;
    uint32_t push_const_dwords;
+
+   /* Graphics VS + FS state */
+   struct ir3_shader *vs_shader;
+   struct ir3_shader_variant *vs_variant;
+   A510KnlBo vs_bo;
+   uint32_t vs_push_dwords;
+
+   struct ir3_shader *fs_shader;
+   struct ir3_shader_variant *fs_variant;
+   A510KnlBo fs_bo;
+   uint32_t fs_push_dwords;
+
+   /* Vertex input */
+   uint32_t vb_count;
+   struct a510_vertex_binding vbs[A510_MAX_VERTEX_BINDINGS];
+   uint32_t va_count;
+   struct a510_vertex_attrib vas[A510_MAX_VERTEX_ATTRIBS];
+
+   /* Fixed-function graphics state */
+   enum pc_di_primtype prim_type;
+   bool primitive_restart;
+   bool rasterizer_discard;
+   uint32_t gras_su_cntl;
+   uint32_t pc_raster_cntl;
+   uint32_t pc_primitive_cntl;
+   uint32_t gras_cl_cntl;
+   uint32_t rb_depth_cntl;
+   uint32_t rb_stencil_control;
+   uint32_t rb_stencilrefmask;
+   uint32_t rb_stencilrefmask_bf;
+   uint32_t rb_mrt_control[A510_MAX_COLOR_ATTACHMENTS];
+   uint32_t rb_mrt_blend_control[A510_MAX_COLOR_ATTACHMENTS];
+   uint32_t rb_blend_cntl;
+   uint32_t sp_blend_cntl;
+   uint32_t sample_mask;
+   float static_blend_constants[4];
+   bool has_static_viewport;
+   VkViewport static_viewport;
+   bool has_static_scissor;
+   VkRect2D static_scissor;
+   bool dynamic_viewport;
+   bool dynamic_scissor;
+   bool dynamic_blend_constants;
 };
 
 struct a510_cmd_buffer {
@@ -161,6 +343,31 @@ struct a510_cmd_buffer {
    struct a510_descriptor_set *sets[A510_MAX_SETS];
    uint8_t push_consts[A510_MAX_PUSH_CONST_BYTES];
    bool compute_prog_dirty;
+
+   /* Bound graphics state */
+   struct a510_pipeline *gfx_pipeline;
+   struct a510_pipeline_layout *gfx_layout;
+   struct a510_descriptor_set *gfx_sets[A510_MAX_SETS];
+   struct a510_buffer *vertex_buffers[A510_MAX_VERTEX_BINDINGS];
+   uint64_t vertex_offsets[A510_MAX_VERTEX_BINDINGS];
+   struct a510_buffer *index_buffer;
+   uint64_t index_offset;
+   VkIndexType index_type;
+   VkViewport viewport;
+   bool viewport_set;
+   VkRect2D scissor;
+   bool scissor_set;
+   float blend_constants[4];
+   bool blend_constants_set;
+   uint8_t stencil_ref[2];
+   bool gfx_prog_dirty;
+   bool gfx_restore_emitted;
+
+   /* Active render pass */
+   bool in_render_pass;
+   struct a510_render_pass *render_pass;
+   struct a510_framebuffer *framebuffer;
+   VkRect2D render_area;
 };
 
 struct a510_query_pool {
@@ -178,6 +385,11 @@ VK_DEFINE_HANDLE_CASTS(a510_cmd_buffer, vk.base, VkCommandBuffer, VK_OBJECT_TYPE
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_device_memory, base, VkDeviceMemory, VK_OBJECT_TYPE_DEVICE_MEMORY)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_buffer, vk.base, VkBuffer, VK_OBJECT_TYPE_BUFFER)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_image, base, VkImage, VK_OBJECT_TYPE_IMAGE)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_image_view, base, VkImageView, VK_OBJECT_TYPE_IMAGE_VIEW)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_sampler, base, VkSampler, VK_OBJECT_TYPE_SAMPLER)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_render_pass, base, VkRenderPass, VK_OBJECT_TYPE_RENDER_PASS)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_framebuffer, base, VkFramebuffer, VK_OBJECT_TYPE_FRAMEBUFFER)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_descriptor_set_layout, base, VkDescriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_pipeline_layout, base, VkPipelineLayout, VK_OBJECT_TYPE_PIPELINE_LAYOUT)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_descriptor_pool, base, VkDescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL)
@@ -189,6 +401,11 @@ extern const struct vk_sync_type a510_sync_type;
 extern const struct vk_command_buffer_ops a510_cmd_buffer_ops;
 
 VkResult a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit);
+struct a510_format_info a510_get_format_info(VkFormat format);
+void a510_emit_mem_fill(A510IbWriter *ib, uint64_t iova, uint64_t bytes, uint32_t pattern);
+void a510_emit_event_write(struct a510_cmd_buffer *cmd, enum vgt_event_type evt, bool timestamp);
+void a510_emit_uche_invalidate(A510IbWriter *ib);
+void a510_emit_restore_state(struct a510_cmd_buffer *cmd);
 
 /* Inline PM4 helpers */
 static inline bool a510_ib_push(A510IbWriter *w, uint32_t dword) {
@@ -203,6 +420,11 @@ static inline bool a510_ib_pkt4(A510IbWriter *w, uint32_t reg_dword, uint32_t co
 
 static inline bool a510_ib_pkt7(A510IbWriter *w, uint32_t opcode, uint32_t count) {
    return a510_ib_push(w, a510_pm4_type7_header(opcode, count));
+}
+
+static inline bool a510_ib_addr(A510IbWriter *w, uint64_t addr) {
+   return a510_ib_push(w, (uint32_t)(addr & 0xFFFFFFFFull)) &&
+          a510_ib_push(w, (uint32_t)(addr >> 32));
 }
 
 #endif

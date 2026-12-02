@@ -163,6 +163,11 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
     LOAD_DEV(vkDestroyPipeline); LOAD_DEV(vkCreateDescriptorPool); LOAD_DEV(vkDestroyDescriptorPool);
     LOAD_DEV(vkAllocateDescriptorSets); LOAD_DEV(vkUpdateDescriptorSets); LOAD_DEV(vkCmdBindPipeline);
     LOAD_DEV(vkCmdBindDescriptorSets); LOAD_DEV(vkCmdPushConstants); LOAD_DEV(vkCmdDispatch);
+    LOAD_DEV(vkCreateImage); LOAD_DEV(vkDestroyImage); LOAD_DEV(vkGetImageMemoryRequirements);
+    LOAD_DEV(vkBindImageMemory); LOAD_DEV(vkGetImageSubresourceLayout); LOAD_DEV(vkCreateImageView);
+    LOAD_DEV(vkDestroyImageView); LOAD_DEV(vkCreateRenderPass); LOAD_DEV(vkDestroyRenderPass);
+    LOAD_DEV(vkCreateFramebuffer); LOAD_DEV(vkDestroyFramebuffer); LOAD_DEV(vkCreateGraphicsPipelines);
+    LOAD_DEV(vkCmdBeginRenderPass); LOAD_DEV(vkCmdEndRenderPass); LOAD_DEV(vkCmdDraw);
 #undef LOAD_DEV
 
     VkQueue queue = VK_NULL_HANDLE;
@@ -448,6 +453,195 @@ static inline int a510_run_vulkan_smoke(unsigned port, const char *who, const ch
         snprintf(report2, sizeof(report2), "m=%x id0=%x,%x,%x lid=%d wg=%d f=%d",
                  pass_mask, id0_w0, id0_w1, id0_w2, lid_good, wgid_good, comp_good);
         a510_report_text(&mc, report2);
+
+        /* ---- Test 3 (Stage 2B): 3D RenderPass Clear + Triangle Draw (64x64 RGBA8 -> y6204) ---- */
+        if (pass_mask == 0xFu && p_vkCreateImage && p_vkCreateGraphicsPipelines &&
+            p_vkCreateRenderPass && p_vkCreateFramebuffer && p_vkCmdDraw) {
+            a510_mark(&mc, 0x6200u);
+
+            VkImageCreateInfo ici3 = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ici3.imageType = VK_IMAGE_TYPE_2D;
+            ici3.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ici3.extent = (VkExtent3D){ 64, 64, 1 };
+            ici3.mipLevels = 1;
+            ici3.arrayLayers = 1;
+            ici3.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici3.tiling = VK_IMAGE_TILING_LINEAR;
+            ici3.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            VkImage img = VK_NULL_HANDLE;
+            VkDeviceMemory img_mem = VK_NULL_HANDLE;
+            VkImageView img_view = VK_NULL_HANDLE;
+            VkRenderPass rp = VK_NULL_HANDLE;
+            VkFramebuffer fb = VK_NULL_HANDLE;
+
+            if (p_vkCreateImage(dev, &ici3, NULL, &img) == VK_SUCCESS) {
+                VkMemoryRequirements ireq;
+                p_vkGetImageMemoryRequirements(dev, img, &ireq);
+                VkMemoryAllocateInfo imai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                imai.allocationSize = ireq.size;
+                imai.memoryTypeIndex = 0;
+                p_vkAllocateMemory(dev, &imai, NULL, &img_mem);
+                p_vkBindImageMemory(dev, img, img_mem, 0);
+
+                VkImageSubresource isub = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0 };
+                VkSubresourceLayout ilay;
+                p_vkGetImageSubresourceLayout(dev, img, &isub, &ilay);
+
+                void *img_ptr = NULL;
+                p_vkMapMemory(dev, img_mem, 0, ireq.size, 0, &img_ptr);
+                if (img_ptr) memset(img_ptr, 0x55, (size_t)ireq.size);
+
+                VkImageViewCreateInfo ivci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+                ivci.image = img;
+                ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+                ivci.subresourceRange = (VkImageSubresourceRange){ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                p_vkCreateImageView(dev, &ivci, NULL, &img_view);
+
+                VkAttachmentDescription att = { 0 };
+                att.format = VK_FORMAT_R8G8B8A8_UNORM;
+                att.samples = VK_SAMPLE_COUNT_1_BIT;
+                att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                att.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+                VkAttachmentReference cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+                VkSubpassDescription sp = { 0 };
+                sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+                sp.colorAttachmentCount = 1;
+                sp.pColorAttachments = &cref;
+                VkRenderPassCreateInfo rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+                rpci.attachmentCount = 1;
+                rpci.pAttachments = &att;
+                rpci.subpassCount = 1;
+                rpci.pSubpasses = &sp;
+                p_vkCreateRenderPass(dev, &rpci, NULL, &rp);
+
+                VkFramebufferCreateInfo fbci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+                fbci.renderPass = rp;
+                fbci.attachmentCount = 1;
+                fbci.pAttachments = &img_view;
+                fbci.width = 64;
+                fbci.height = 64;
+                fbci.layers = 1;
+                p_vkCreateFramebuffer(dev, &fbci, NULL, &fb);
+
+                VkShaderModuleCreateInfo vsmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+                vsmci.codeSize = sizeof(kSpv_smoke_tri_vert);
+                vsmci.pCode = kSpv_smoke_tri_vert;
+                VkShaderModuleCreateInfo fsmci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+                fsmci.codeSize = sizeof(kSpv_smoke_tri_frag);
+                fsmci.pCode = kSpv_smoke_tri_frag;
+                VkShaderModule vsmod = VK_NULL_HANDLE, fsmod = VK_NULL_HANDLE;
+                p_vkCreateShaderModule(dev, &vsmci, NULL, &vsmod);
+                p_vkCreateShaderModule(dev, &fsmci, NULL, &fsmod);
+
+                VkPipelineLayoutCreateInfo gplci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                VkPipelineLayout gpl = VK_NULL_HANDLE;
+                p_vkCreatePipelineLayout(dev, &gplci, NULL, &gpl);
+
+                VkPipelineShaderStageCreateInfo stages[2] = {
+                    { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vsmod, "main", NULL },
+                    { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fsmod, "main", NULL },
+                };
+                VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+                VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+                ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+                VkViewport vp = { 0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f };
+                VkRect2D sc = { { 0, 0 }, { 64, 64 } };
+                VkPipelineViewportStateCreateInfo vps = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+                vps.viewportCount = 1; vps.pViewports = &vp;
+                vps.scissorCount = 1; vps.pScissors = &sc;
+                VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                rs.cullMode = VK_CULL_MODE_NONE;
+                rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                rs.lineWidth = 1.0f;
+                VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+                ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+                VkPipelineColorBlendAttachmentState cba = { 0 };
+                cba.colorWriteMask = 0xFu;
+                VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+                cb.attachmentCount = 1; cb.pAttachments = &cba;
+
+                VkGraphicsPipelineCreateInfo gpci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+                gpci.stageCount = 2; gpci.pStages = stages;
+                gpci.pVertexInputState = &vi; gpci.pInputAssemblyState = &ia;
+                gpci.pViewportState = &vps; gpci.pRasterizationState = &rs;
+                gpci.pMultisampleState = &ms; gpci.pColorBlendState = &cb;
+                gpci.layout = gpl; gpci.renderPass = rp;
+
+                VkPipeline gpipe = VK_NULL_HANDLE;
+                if (p_vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, NULL, &gpipe) == VK_SUCCESS) {
+                    a510_mark(&mc, 0x6201u);
+                    p_vkResetCommandBuffer(cmd, 0);
+                    p_vkBeginCommandBuffer(cmd, &cbi);
+                    VkClearValue cv;
+                    cv.color.float32[0] = 0x11 / 255.0f;
+                    cv.color.float32[1] = 0x33 / 255.0f;
+                    cv.color.float32[2] = 0xAA / 255.0f;
+                    cv.color.float32[3] = 1.0f;
+                    VkRenderPassBeginInfo rpbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                    rpbi.renderPass = rp;
+                    rpbi.framebuffer = fb;
+                    rpbi.renderArea = (VkRect2D){ { 0, 0 }, { 64, 64 } };
+                    rpbi.clearValueCount = 1;
+                    rpbi.pClearValues = &cv;
+                    p_vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                    p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpipe);
+                    p_vkCmdDraw(cmd, 3, 1, 0, 0);
+                    p_vkCmdEndRenderPass(cmd);
+                    p_vkEndCommandBuffer(cmd);
+                    a510_mark(&mc, 0x6202u);
+
+                    p_vkCreateFence(dev, &fci, NULL, &fence);
+                    p_vkQueueSubmit(queue, 1, &si, fence);
+                    p_vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+                    p_vkDestroyFence(dev, fence, NULL);
+                    a510_mark(&mc, 0x6203u);
+
+                    uint32_t corner = 0u, center = 0u;
+                    if (img_ptr) {
+                        const uint8_t *base = (const uint8_t *)img_ptr + ilay.offset;
+                        corner = *(const volatile uint32_t *)(base);
+                        center = *(const volatile uint32_t *)(base + 32u * ilay.rowPitch + 32u * 4u);
+                    }
+                    int cr_r = (int)(corner & 0xFFu), cr_g = (int)((corner >> 8) & 0xFFu),
+                        cr_b = (int)((corner >> 16) & 0xFFu), cr_a = (int)((corner >> 24) & 0xFFu);
+                    int ct_r = (int)(center & 0xFFu), ct_g = (int)((center >> 8) & 0xFFu),
+                        ct_b = (int)((center >> 16) & 0xFFu), ct_a = (int)((center >> 24) & 0xFFu);
+                    bool corner_ok = (cr_r >= 0x0F && cr_r <= 0x13 && cr_g >= 0x31 && cr_g <= 0x35 &&
+                                      cr_b >= 0xA8 && cr_b <= 0xAC && cr_a == 0xFF);
+                    bool center_ok = (ct_r >= 0xFD && ct_g >= 0x7E && ct_g <= 0x82 &&
+                                      ct_b >= 0x3E && ct_b <= 0x42 && ct_a == 0xFF);
+                    if (corner_ok && center_ok) {
+                        a510_mark(&mc, 0x6204u);
+                    } else {
+                        uint8_t flags = (uint8_t)((corner_ok ? 8u : 0u) | (center_ok ? 4u : 0u) |
+                                                  ((center != corner) ? 2u : 0u) |
+                                                  ((center != 0x55555555u) ? 1u : 0u));
+                        a510_mark(&mc, (uint16_t)(0xA000u | ((uint16_t)flags << 8) | (uint8_t)(center & 0xFFu)));
+                    }
+                    char report3[64];
+                    snprintf(report3, sizeof(report3), "tri c0=%08x mid=%08x p=%u",
+                             corner, center, (unsigned)ilay.rowPitch);
+                    a510_report_text(&mc, report3);
+                    p_vkDestroyPipeline(dev, gpipe, NULL);
+                } else {
+                    a510_mark(&mc, 0xAF01u);
+                }
+                p_vkDestroyPipelineLayout(dev, gpl, NULL);
+                p_vkDestroyShaderModule(dev, vsmod, NULL);
+                p_vkDestroyShaderModule(dev, fsmod, NULL);
+                p_vkDestroyFramebuffer(dev, fb, NULL);
+                p_vkDestroyRenderPass(dev, rp, NULL);
+                p_vkDestroyImageView(dev, img_view, NULL);
+                p_vkDestroyImage(dev, img, NULL);
+                p_vkFreeMemory(dev, img_mem, NULL);
+            }
+        }
     }
     p_vkDestroyDescriptorPool(dev, dpool, NULL);
     p_vkDestroyDescriptorSetLayout(dev, dsl, NULL);
