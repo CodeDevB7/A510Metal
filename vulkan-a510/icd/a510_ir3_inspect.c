@@ -53,6 +53,20 @@ lower_vk_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       nir_def_replace(&intr->def, load);
       return true;
    }
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap: {
+      unsigned shift = nir_intrinsic_offset_shift(intr);
+      if (shift > 0u) {
+         unsigned off_idx = (intr->intrinsic == nir_intrinsic_store_ssbo) ? 2u : 1u;
+         nir_def *byte_off = nir_ishl_imm(b, intr->src[off_idx].ssa, shift);
+         nir_src_rewrite(&intr->src[off_idx], byte_off);
+         nir_intrinsic_set_offset_shift(intr, 0u);
+         return true;
+      }
+      return false;
+   }
    default:
       return false;
    }
@@ -155,8 +169,6 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4);
    for (unsigned i = 0; i < v->imm_state.count; ++i)
       printf("  imm[%u] = 0x%08x\n", i, v->imm_state.values[i]);
-   printf("--- IR3 GEN5 DISASM ---\n");
-   ir3_shader_disasm(v, (uint32_t *)v->bin, stdout);
    fflush(stdout);
 
    ralloc_free(v);
@@ -167,6 +179,9 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
 int
 main(int argc, char **argv)
 {
+   setvbuf(stdout, NULL, _IONBF, 0);
+   setvbuf(stderr, NULL, _IONBF, 0);
+   setenv("IR3_SHADER_DEBUG", "disasm", 1);
    glsl_type_singleton_init_or_ref();
    struct fd_dev_id dev_id = { .gpu_id = 510, .chip_id = 0x05010000u };
    const struct fd_dev_info *info = fd_dev_info_raw(&dev_id);
@@ -184,6 +199,7 @@ main(int argc, char **argv)
       fprintf(stderr, "ERROR: ir3_compiler_create failed\n");
       return 1;
    }
+   compiler->nir_options.max_offset_shift = NULL;
    int rc = 0;
    for (int i = 1; i < argc; ++i) {
       if (inspect_spv(compiler, argv[i]) != 0)

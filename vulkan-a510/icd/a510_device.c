@@ -482,6 +482,11 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
       vk_free2(&pdev->instance->vk.alloc, pAllocator, dev);
       return vk_error(pdev, VK_ERROR_INITIALIZATION_FAILED);
    }
+   /* Workaround Mesa gen4/gen5 bug: ir3_nir_max_offset_shift() returns 2 for SSBOs
+    * even on a5xx, folding `idx << 2` into offset_shift=2, while ir3_nir_lower_io_offsets()
+    * copies src[2] unshifted into store_ssbo_ir3/load_ssbo_ir3 where ir3_a4xx.c expects
+    * a BYTE offset for stgb/ldgb! Disabling max_offset_shift keeps true byte offsets. */
+   dev->compiler->nir_options.max_offset_shift = NULL;
 
    struct a510_queue *q = vk_zalloc(&dev->vk.alloc, sizeof(*q), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!q) {

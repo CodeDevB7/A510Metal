@@ -68,6 +68,21 @@ a510_lower_vulkan_intrinsics_cb(nir_builder *b, nir_intrinsic_instr *intr, void 
       return true;
    }
 
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap: {
+      unsigned shift = nir_intrinsic_offset_shift(intr);
+      if (shift > 0u) {
+         unsigned off_idx = (intr->intrinsic == nir_intrinsic_store_ssbo) ? 2u : 1u;
+         nir_def *byte_off = nir_ishl_imm(b, intr->src[off_idx].ssa, shift);
+         nir_src_rewrite(&intr->src[off_idx], byte_off);
+         nir_intrinsic_set_offset_shift(intr, 0u);
+         return true;
+      }
+      return false;
+   }
+
    default:
       return false;
    }
