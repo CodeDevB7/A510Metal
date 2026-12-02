@@ -1834,8 +1834,8 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd, bool indexed)
    a510_emit_vertex_inputs(cmd);
    a510_emit_gfx_textures(cmd, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
    a510_emit_gfx_textures(cmd, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_VS_SSBO, pipe->vs_push_dwords);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_FS_SSBO, pipe->fs_push_dwords);
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO, pipe->vs_push_dwords);
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO, pipe->fs_push_dwords);
 }
 
 static uint32_t

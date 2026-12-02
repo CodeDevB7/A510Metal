@@ -100,7 +100,7 @@ inspect_spv(struct ir3_compiler *compiler, const char *path)
       .shared_addr_format = nir_address_format_32bit_offset,
    };
 
-   gl_shader_stage stage = MESA_SHADER_COMPUTE;
+   mesa_shader_stage stage = MESA_SHADER_COMPUTE;
    if (strstr(path, ".vert.") != NULL || strstr(path, "_vert.") != NULL)
       stage = MESA_SHADER_VERTEX;
    else if (strstr(path, ".frag.") != NULL || strstr(path, "_frag.") != NULL)
