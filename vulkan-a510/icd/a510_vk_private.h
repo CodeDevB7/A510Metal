@@ -26,11 +26,9 @@
 #include "vk_sync_timeline.h"
 
 #include "common/freedreno_dev_info.h"
+#include "common/fd5_hw.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_shader.h"
-#include "a5xx.xml.h"
-#include "adreno_pm4.xml.h"
-#include "adreno_common.xml.h"
 
 #include "../a510_knl.h"
 #include "../a510_knl_darwin.h"
