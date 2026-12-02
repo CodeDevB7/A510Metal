@@ -94,11 +94,13 @@ jobs:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
 
-      - name: Install Mesa cross-build dependencies
+      - name: Install Mesa & Metal2Vulkan cross-build dependencies
         run: |
-          brew install ninja bison flex glslang
+          brew install ninja bison flex glslang llvm
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q meson mako pyyaml packaging
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
 
       - name: Sparse checkout pinned Mesa (85fda3b3)
         run: |
@@ -196,10 +198,104 @@ jobs:
           ls -lh "$LIB"
           nm -gU "$LIB" | grep -E 'vk_icdGetInstanceProcAddr|vkGetInstanceProcAddr'
 
-      - name: Build Stage-1 NativeAdrenoMetal.bundle, adrenoprobed & NGPUADD2 addon
+      - name: Build metal2vulkan bridge staticlib (libadreno_metal_bridge.a) for arm64-apple-ios17.0
+        run: |
+          set -euo pipefail
+          M2V="$RUNNER_TEMP/metal2vulkan"
+          AM="$RUNNER_TEMP/AdrenoMetal"
+          BRIDGE_OUT="$RUNNER_TEMP/a510-metal-bridge"
+          mkdir -p "$M2V" "$AM" "$BRIDGE_OUT"
+
+          # 1. Checkout pinned steelbrain/metal2vulkan (963f0e64)
+          git -C "$M2V" init -q
+          git -C "$M2V" remote add origin https://github.com/steelbrain/metal2vulkan.git
+          git -C "$M2V" fetch --depth 1 --filter=blob:none origin 963f0e64f103d2e682cd0cc454a8fe50f52c8cbb
+          git -C "$M2V" checkout -q FETCH_HEAD
+
+          # 2. Checkout pinned UniXNU/AdrenoMetal (c68f9a1d, MIT) for bridge + Objective-C Metal frontend
+          git -C "$AM" init -q
+          git -C "$AM" remote add origin https://github.com/UniXNU/AdrenoMetal.git
+          git -C "$AM" fetch --depth 1 --filter=blob:none origin c68f9a1db77961e0f7e18e48f95aeb95ac649650
+          git -C "$AM" checkout -q FETCH_HEAD
+
+          # 3. Apply recorded metal2vulkan patches
+          for p in \
+            0002-resource-wait-storage-dependencies.patch \
+            0003-cache-device-entry-point-priming.patch \
+            0004-fold-constant-global-field-loads.patch \
+            0005-skip-draws-without-a-pipeline.patch \
+            0006-batch-barriers-and-key-hash-neutral-maps.patch \
+            0007-optional-shader-cache-directory.patch \
+            0009-patch-with-no-control-points.patch \
+            0011-two-plane-shadow-as-memory-lies.patch \
+            0013-growing-memory-blocks.patch \
+            0014-in-place-written-textures.patch \
+            0015-in-place-written-host-page-textures.patch \
+            0016-refuse-rebinds.patch \
+            0017-heap-texture-size-a-multiple-of-its-alignment.patch \
+            0018-memory-census-bytes.patch \
+            0019-allocation-sites.patch \
+            0020-written-host-page-textures-in-place-at-any-size.patch \
+            0021-spare-image-blocks-and-room-keeper.patch \
+            0022-command-buffer-stage-trace.patch \
+            0023-quality-of-service-on-ios.patch \
+            0024-diagnostics-switch-and-submit-steps.patch \
+            0025-specialized-links-shared-constants-and-allocation-size.patch \
+            0026-frame-diagnostic-links.patch \
+            0027-bounded-image-reuse.patch \
+            0029-latency-stage-selection.patch \
+            0030-spare-image-blocks-give-room.patch; do
+            git -C "$M2V" apply "$AM/bridge/patches/$p"
+          done
+
+          # 4. Assemble AIR fixtures via Homebrew llvm-as
+          LLVM_AS="$(brew --prefix llvm)/bin/llvm-as"
+          "$LLVM_AS" -o "$BRIDGE_OUT/runtime_examples.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"
+          "$LLVM_AS" -o "$BRIDGE_OUT/function_constant.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll"
+          "$LLVM_AS" -o "$BRIDGE_OUT/scanout_convert.air" "$AM/shaders/scanout_convert.ll"
+
+          # 5. Generate Cargo.toml and cross-build libadreno_metal_bridge.a for aarch64-apple-ios
+          cat > "$BRIDGE_OUT/Cargo.toml" << EOF
+          [package]
+          name = "adreno-metal-bridge"
+          version = "0.1.0"
+          edition = "2024"
+
+          [workspace]
+
+          [lib]
+          crate-type = ["staticlib"]
+          path = "$AM/bridge/NativeMetalBridge.rs"
+
+          [dependencies]
+          metal2vulkan = { path = "$M2V/crates/metal2vulkan", features = ["ash"] }
+          metal2vulkan-runtime = { path = "$M2V/crates/metal2vulkan-runtime" }
+          libc = "0.2"
+          sha2 = { version = "0.10", features = ["asm"] }
+
+          [profile.release]
+          panic = "unwind"
+          debug = 0
+          lto = "thin"
+          codegen-units = 4
+          EOF
+
+          NMB_RUNTIME_ID="a510metal-963f0e64-c68f9a1d" \
+          NMB_FIXTURE_AIR="$BRIDGE_OUT/runtime_examples.air" \
+          NMB_FC_AIR="$BRIDGE_OUT/function_constant.air" \
+          NMB_SCANOUT_AIR="$BRIDGE_OUT/scanout_convert.air" \
+          IPHONEOS_DEPLOYMENT_TARGET=17.0 \
+          cargo build --release --manifest-path "$BRIDGE_OUT/Cargo.toml" \
+            --target aarch64-apple-ios --target-dir "$BRIDGE_OUT/target"
+
+          ls -lh "$BRIDGE_OUT/target/aarch64-apple-ios/release/libadreno_metal_bridge.a"
+
+      - name: Build Stage-3 NativeAdrenoMetal.bundle (Vulkan ICD + metal2vulkan), adrenoprobed & NGPUADD2 addon
         run: |
           set -euo pipefail
           MESA="$RUNNER_TEMP/mesa"
+          AM="$RUNNER_TEMP/AdrenoMetal"
+          BRIDGE_LIB="$RUNNER_TEMP/a510-metal-bridge/target/aarch64-apple-ios/release/libadreno_metal_bridge.a"
           LIB="$RUNNER_TEMP/mesa-a510-ios/src/freedreno/vulkan_a510/icd/libvulkan_a510.dylib"
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           STAGE="$RUNNER_TEMP/a510-ios17-out"
@@ -237,12 +333,15 @@ jobs:
           Path(sys.argv[2]).write_text('\n'.join(lines) + '\n')
           PY
 
-          # 2. Build NativeAdrenoMetal.bundle executable + copy libvulkan_a510.dylib as libvulkan_freedreno.dylib
+          # 2. Build NativeAdrenoMetal.bundle executable (A510 plugin + UniXNU Metal frontend + metal2vulkan bridge)
           xcrun clang++ -target arm64-apple-ios17.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
-            -std=c++17 -fobjc-arc -bundle \
-            -I "$MESA/include" -I "$STAGE" -I ios-bundle \
-            -x objective-c++ ios-bundle/NativeAdrenoMetalPlugin.mm \
-            -lobjc -framework Foundation -framework Metal -o "$BUNDLE/NativeAdrenoMetal"
+            -Wno-deprecated-declarations -std=c++17 -fobjc-arc -bundle \
+            -DA510_HAVE_METAL_BRIDGE=1 -DNATIVE_METAL_BUILD_ID='"a510metal-stage3"' \
+            -I "$MESA/include" -I "$STAGE" -I ios-bundle -I "$AM" \
+            -x objective-c++ ios-bundle/NativeAdrenoMetalPlugin.mm "$AM/NativeBridgeMetalFrontend.mm" \
+            -x none "$BRIDGE_LIB" -Wl,-dead_strip \
+            -lobjc -framework Foundation -framework Metal -framework IOSurface \
+            -o "$BUNDLE/NativeAdrenoMetal"
           strip -x "$BUNDLE/NativeAdrenoMetal"
 
           cp "$LIB" "$BUNDLE/libvulkan_freedreno.dylib"

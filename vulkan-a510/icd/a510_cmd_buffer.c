@@ -42,12 +42,14 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->compute_pipeline = NULL;
    cmd->compute_layout = NULL;
    memset(cmd->sets, 0, sizeof(cmd->sets));
+   memset(cmd->compute_dyn_offsets, 0, sizeof(cmd->compute_dyn_offsets));
    memset(cmd->push_consts, 0, sizeof(cmd->push_consts));
    cmd->compute_prog_dirty = true;
 
    cmd->gfx_pipeline = NULL;
    cmd->gfx_layout = NULL;
    memset(cmd->gfx_sets, 0, sizeof(cmd->gfx_sets));
+   memset(cmd->gfx_dyn_offsets, 0, sizeof(cmd->gfx_dyn_offsets));
    memset(cmd->vertex_buffers, 0, sizeof(cmd->vertex_buffers));
    memset(cmd->vertex_offsets, 0, sizeof(cmd->vertex_offsets));
    cmd->index_buffer = NULL;
@@ -251,25 +253,165 @@ a510_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_pipeline_layout, pl, layout);
-   (void)dynamicOffsetCount;
-   (void)pDynamicOffsets;
-   if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
-      cmd->compute_layout = pl;
-      for (uint32_t i = 0u; i < descriptorSetCount; ++i) {
-         if (firstSet + i < A510_MAX_SETS) {
-            VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
-            cmd->sets[firstSet + i] = ds;
-         }
+
+   uint32_t dyn_cursor = 0u;
+   for (uint32_t i = 0u; i < descriptorSetCount; ++i) {
+      uint32_t set_idx = firstSet + i;
+      if (set_idx >= A510_MAX_SETS)
+         continue;
+      VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
+      uint32_t (*dyn_arr)[A510_MAX_BINDINGS_PER_SET] =
+         (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+            ? cmd->compute_dyn_offsets
+            : cmd->gfx_dyn_offsets;
+      if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
+         cmd->compute_layout = pl;
+         cmd->sets[set_idx] = ds;
+      } else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+         cmd->gfx_layout = pl;
+         cmd->gfx_sets[set_idx] = ds;
       }
-   } else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
-      cmd->gfx_layout = pl;
-      for (uint32_t i = 0u; i < descriptorSetCount; ++i) {
-         if (firstSet + i < A510_MAX_SETS) {
-            VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
-            cmd->gfx_sets[firstSet + i] = ds;
+      memset(dyn_arr[set_idx], 0, sizeof(dyn_arr[set_idx]));
+      if (ds && ds->layout && dynamicOffsetCount > 0u && pDynamicOffsets) {
+         for (uint32_t j = 0u; j < ds->layout->binding_count; ++j) {
+            VkDescriptorType dt = ds->layout->bindings[j].type;
+            uint32_t b = ds->layout->bindings[j].binding;
+            if ((dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                 dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) &&
+                dyn_cursor < dynamicOffsetCount) {
+               if (b < A510_MAX_BINDINGS_PER_SET)
+                  dyn_arr[set_idx][b] = pDynamicOffsets[dyn_cursor];
+               dyn_cursor++;
+            }
          }
       }
    }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
+                     VkBuffer dstBuffer,
+                     VkDeviceSize dstOffset,
+                     VkDeviceSize dataSize,
+                     const void *pData)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_buffer, buf, dstBuffer);
+   const uint32_t *src = (const uint32_t *)pData;
+   uint64_t dwords = dataSize / 4u;
+   uint64_t addr = buf->iova + dstOffset;
+   uint64_t pos = 0u;
+   while (pos < dwords) {
+      uint32_t chunk = (uint32_t)MIN2(dwords - pos, 512u);
+      a510_ib_pkt7(&cmd->ib, A510_CP_MEM_WRITE, 2u + chunk);
+      a510_ib_addr(&cmd->ib, addr + pos * 4u);
+      for (uint32_t i = 0u; i < chunk; ++i)
+         a510_ib_push(&cmd->ib, src[pos + i]);
+      pos += chunk;
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool _qp,
+                       uint32_t firstQuery, uint32_t queryCount)
+{
+   (void)commandBuffer;
+   VK_FROM_HANDLE(a510_query_pool, qp, _qp);
+   if (qp && firstQuery + queryCount <= qp->count)
+      memset(&qp->values[firstQuery], 0, queryCount * sizeof(uint64_t));
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdWriteTimestamp2(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage,
+                        VkQueryPool _qp, uint32_t query)
+{
+   (void)commandBuffer; (void)stage;
+   VK_FROM_HANDLE(a510_query_pool, qp, _qp);
+   if (qp && query < qp->count)
+      qp->values[query] = 1u;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdBeginQuery(VkCommandBuffer commandBuffer, VkQueryPool qp, uint32_t query, VkQueryControlFlags flags)
+{
+   (void)commandBuffer; (void)qp; (void)query; (void)flags;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool qp, uint32_t query)
+{
+   (void)commandBuffer; (void)qp; (void)query;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool _qp,
+                             uint32_t firstQuery, uint32_t queryCount,
+                             VkBuffer dstBuffer, VkDeviceSize dstOffset,
+                             VkDeviceSize stride, VkQueryResultFlags flags)
+{
+   (void)commandBuffer; (void)_qp; (void)firstQuery; (void)queryCount;
+   (void)dstBuffer; (void)dstOffset; (void)stride; (void)flags;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent _ev, const VkDependencyInfo *pDep)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   (void)pDep;
+   if (ev) ev->signaled = true;
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent _ev, VkPipelineStageFlags2 stageMask)
+{
+   (void)commandBuffer; (void)stageMask;
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   if (ev) ev->signaled = false;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount, const VkEvent *pEvents,
+                    const VkDependencyInfo *pDependencyInfos)
+{
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   (void)eventCount; (void)pEvents; (void)pDependencyInfos;
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_uche_invalidate(&cmd->ib);
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_ME, 0u);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+                         const VkClearAttachment *pAttachments, uint32_t rectCount,
+                         const VkClearRect *pRects)
+{
+   (void)commandBuffer; (void)attachmentCount; (void)pAttachments; (void)rectCount; (void)pRects;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdSetDepthBounds(VkCommandBuffer commandBuffer, float minDepthBounds, float maxDepthBounds)
+{
+   (void)commandBuffer; (void)minDepthBounds; (void)maxDepthBounds;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdSetStencilCompareMask(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, uint32_t compareMask)
+{
+   (void)commandBuffer; (void)faceMask; (void)compareMask;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdSetStencilWriteMask(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, uint32_t writeMask)
+{
+   (void)commandBuffer; (void)faceMask; (void)writeMask;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_CmdResolveImage2(VkCommandBuffer commandBuffer, const VkResolveImageInfo2 *pResolveImageInfo)
+{
+   (void)commandBuffer; (void)pResolveImageInfo;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -422,6 +564,23 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
 
    /* Upload SSBO descriptors (fd5_emit.c emit_ssbos: SB4_CS_SSBO ST4_CONSTANTS + ST4_UBO). */
    struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
+   uint64_t ubo_iova[A510_MAX_UBOS] = { 0 };
+   void *ubo_cpu[A510_MAX_UBOS] = { 0 };
+   if (pl && pl->num_ubos > 0u) {
+      for (uint32_t s = 0u; s < pl->set_count; ++s) {
+         struct a510_descriptor_set *ds = cmd->sets[s];
+         if (!ds) continue;
+         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
+            int8_t slot = pl->ubo_slot[s][b];
+            if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
+               uint32_t dyn = cmd->compute_dyn_offsets[s][b];
+               ubo_iova[slot] = ds->entries[b].iova + dyn;
+               ubo_cpu[slot] = ds->entries[b].cpu_ptr ? ((uint8_t *)ds->entries[b].cpu_ptr + dyn) : NULL;
+            }
+         }
+      }
+   }
+
    if (pl && pl->num_ssbos > 0u) {
       uint64_t ssbo_iova[A510_MAX_SSBOS] = { 0 };
       uint32_t ssbo_size[A510_MAX_SSBOS] = { 0 };
@@ -432,8 +591,10 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
             int8_t slot = pl->ssbo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
-               ssbo_iova[slot] = ds->entries[b].iova;
-               ssbo_size[slot] = (uint32_t)MIN2(ds->entries[b].range, 0xFFFFFFFFull);
+               uint32_t dyn = cmd->compute_dyn_offsets[s][b];
+               ssbo_iova[slot] = ds->entries[b].iova + dyn;
+               uint64_t rng = ds->entries[b].range > dyn ? (ds->entries[b].range - dyn) : 0ull;
+               ssbo_size[slot] = (uint32_t)MIN2(rng, 0xFFFFFFFFull);
             }
          }
       }
@@ -484,6 +645,46 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
    if (v->imm_state.count > 0u) {
       uint32_t off = cs->allocs.max_const_offset_vec4;
       a510_emit_cs_load_state_const(&cmd->ib, off, v->imm_state.values, v->imm_state.count);
+   }
+
+   /* Lowered UBO ranges & shader constant_data for compute */
+   for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
+      const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
+      uint32_t dst_vec4 = r->offset / 16u;
+      uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
+      if (bytes == 0u) continue;
+      if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) {
+         if (v->constant_data && r->start < v->constant_data_size) {
+            uint32_t avail = MIN2(bytes, v->constant_data_size - r->start);
+            a510_emit_cs_load_state_const(&cmd->ib, dst_vec4,
+                                          (const uint32_t *)((const uint8_t *)v->constant_data + r->start),
+                                          DIV_ROUND_UP(avail, 4u));
+         }
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
+         if (ubo_cpu[r->ubo.block]) {
+            a510_emit_cs_load_state_const(&cmd->ib, dst_vec4,
+                                          (const uint32_t *)((const uint8_t *)ubo_cpu[r->ubo.block] + r->start),
+                                          DIV_ROUND_UP(bytes, 4u));
+         } else {
+            uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
+            uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
+            a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
+            a510_ib_push(&cmd->ib, A510_LS4_0(dst_vec4, A510_SS4_INDIRECT, A510_SB4_CS_SHADER, units));
+            a510_ib_push(&cmd->ib, A510_ST4_CONSTANTS | ((uint32_t)(src_addr & 0xFFFFFFFCull)));
+            a510_ib_push(&cmd->ib, (uint32_t)(src_addr >> 32));
+         }
+      }
+   }
+
+   if (pl && pl->num_ubos > 0u &&
+       ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
+      uint32_t ptrs[A510_MAX_UBOS * 2u] = { 0 };
+      for (uint32_t u = 0u; u < pl->num_ubos; ++u) {
+         ptrs[u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
+         ptrs[u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
+      }
+      uint32_t off = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4;
+      a510_emit_cs_load_state_const(&cmd->ib, off, ptrs, pl->num_ubos * 2u);
    }
 }
 

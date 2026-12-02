@@ -339,6 +339,7 @@ struct a510_cmd_buffer {
    struct a510_pipeline *compute_pipeline;
    struct a510_pipeline_layout *compute_layout;
    struct a510_descriptor_set *sets[A510_MAX_SETS];
+   uint32_t compute_dyn_offsets[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    uint8_t push_consts[A510_MAX_PUSH_CONST_BYTES];
    bool compute_prog_dirty;
 
@@ -346,6 +347,7 @@ struct a510_cmd_buffer {
    struct a510_pipeline *gfx_pipeline;
    struct a510_pipeline_layout *gfx_layout;
    struct a510_descriptor_set *gfx_sets[A510_MAX_SETS];
+   uint32_t gfx_dyn_offsets[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    struct a510_buffer *vertex_buffers[A510_MAX_VERTEX_BINDINGS];
    uint64_t vertex_offsets[A510_MAX_VERTEX_BINDINGS];
    struct a510_buffer *index_buffer;
@@ -375,6 +377,15 @@ struct a510_query_pool {
    uint64_t *values;
 };
 
+struct a510_pipeline_cache {
+   struct vk_object_base base;
+};
+
+struct a510_event {
+   struct vk_object_base base;
+   bool signaled;
+};
+
 VK_DEFINE_HANDLE_CASTS(a510_instance, vk.base, VkInstance, VK_OBJECT_TYPE_INSTANCE)
 VK_DEFINE_HANDLE_CASTS(a510_physical_device, vk.base, VkPhysicalDevice, VK_OBJECT_TYPE_PHYSICAL_DEVICE)
 VK_DEFINE_HANDLE_CASTS(a510_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
@@ -393,6 +404,8 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(a510_pipeline_layout, base, VkPipelineLayout, VK_
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_descriptor_pool, base, VkDescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_descriptor_set, base, VkDescriptorSet, VK_OBJECT_TYPE_DESCRIPTOR_SET)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_pipeline, base, VkPipeline, VK_OBJECT_TYPE_PIPELINE)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_pipeline_cache, base, VkPipelineCache, VK_OBJECT_TYPE_PIPELINE_CACHE)
+VK_DEFINE_NONDISP_HANDLE_CASTS(a510_event, base, VkEvent, VK_OBJECT_TYPE_EVENT)
 VK_DEFINE_NONDISP_HANDLE_CASTS(a510_query_pool, base, VkQueryPool, VK_OBJECT_TYPE_QUERY_POOL)
 
 extern const struct vk_sync_type a510_sync_type;

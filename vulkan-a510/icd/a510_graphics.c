@@ -1627,8 +1627,9 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
             int8_t slot = pl->ubo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
-               ubo_iova[slot] = ds->entries[b].iova;
-               ubo_cpu[slot] = ds->entries[b].cpu_ptr;
+               uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
+               ubo_iova[slot] = ds->entries[b].iova + dyn;
+               ubo_cpu[slot] = ds->entries[b].cpu_ptr ? ((uint8_t *)ds->entries[b].cpu_ptr + dyn) : NULL;
             }
          }
       }
@@ -1644,8 +1645,10 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
             int8_t slot = pl->ssbo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
-               ssbo_iova[slot] = ds->entries[b].iova;
-               ssbo_size[slot] = (uint32_t)MIN2(ds->entries[b].range, 0xFFFFFFFFull);
+               uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
+               ssbo_iova[slot] = ds->entries[b].iova + dyn;
+               uint64_t rng = ds->entries[b].range > dyn ? (ds->entries[b].range - dyn) : 0ull;
+               ssbo_size[slot] = (uint32_t)MIN2(rng, 0xFFFFFFFFull);
             }
          }
       }

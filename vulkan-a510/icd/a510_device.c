@@ -431,6 +431,145 @@ a510_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
    };
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
+                                             const VkPhysicalDeviceImageFormatInfo2 *pImageFormatInfo,
+                                             VkImageFormatProperties2 *pImageFormatProperties)
+{
+   (void)physicalDevice;
+   uint32_t max_w = 16384u, max_h = 16384u, max_d = 1u, max_layers = 2048u;
+   if (pImageFormatInfo->type == VK_IMAGE_TYPE_1D) {
+      max_h = 1u;
+   } else if (pImageFormatInfo->type == VK_IMAGE_TYPE_3D) {
+      max_w = max_h = max_d = 2048u;
+      max_layers = 1u;
+   }
+   pImageFormatProperties->imageFormatProperties = (VkImageFormatProperties){
+      .maxExtent = { max_w, max_h, max_d },
+      .maxMipLevels = A510_MAX_MIPS,
+      .maxArrayLayers = max_layers,
+      .sampleCounts = VK_SAMPLE_COUNT_1_BIT,
+      .maxResourceSize = 256ull * 1024ull * 1024ull,
+   };
+   VkExternalImageFormatProperties *ext =
+      vk_find_struct(pImageFormatProperties->pNext, EXTERNAL_IMAGE_FORMAT_PROPERTIES);
+   if (ext) {
+      ext->externalMemoryProperties = (VkExternalMemoryProperties){
+         .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+         .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+      };
+   }
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_QueueWaitIdle(VkQueue _queue)
+{
+   VK_FROM_HANDLE(a510_queue, q, _queue);
+   struct a510_device *dev = q->device;
+   if (dev->last_submitted_fence)
+      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 5000000000ull);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_DeviceWaitIdle(VkDevice _device)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   if (dev->last_submitted_fence)
+      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 5000000000ull);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreatePipelineCache(VkDevice _device,
+                         const VkPipelineCacheCreateInfo *pCreateInfo,
+                         const VkAllocationCallbacks *pAllocator,
+                         VkPipelineCache *pPipelineCache)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   (void)pCreateInfo;
+   struct a510_pipeline_cache *pc =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*pc), VK_OBJECT_TYPE_PIPELINE_CACHE);
+   if (!pc)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   *pPipelineCache = a510_pipeline_cache_to_handle(pc);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyPipelineCache(VkDevice _device, VkPipelineCache _cache, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_pipeline_cache, pc, _cache);
+   if (pc)
+      vk_object_free(&dev->vk, pAllocator, pc);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetPipelineCacheData(VkDevice _device, VkPipelineCache _cache, size_t *pDataSize, void *pData)
+{
+   (void)_device; (void)_cache; (void)pData;
+   *pDataSize = 0u;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_MergePipelineCaches(VkDevice _device, VkPipelineCache dst, uint32_t cnt, const VkPipelineCache *srcs)
+{
+   (void)_device; (void)dst; (void)cnt; (void)srcs;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_CreateEvent(VkDevice _device, const VkEventCreateInfo *pCreateInfo,
+                 const VkAllocationCallbacks *pAllocator, VkEvent *pEvent)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   (void)pCreateInfo;
+   struct a510_event *ev =
+      vk_object_zalloc(&dev->vk, pAllocator, sizeof(*ev), VK_OBJECT_TYPE_EVENT);
+   if (!ev)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   *pEvent = a510_event_to_handle(ev);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+a510_DestroyEvent(VkDevice _device, VkEvent _ev, const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   if (ev)
+      vk_object_free(&dev->vk, pAllocator, ev);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetEventStatus(VkDevice _device, VkEvent _ev)
+{
+   (void)_device;
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   return ev->signaled ? VK_EVENT_SET : VK_EVENT_RESET;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_SetEvent(VkDevice _device, VkEvent _ev)
+{
+   (void)_device;
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   ev->signaled = true;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_ResetEvent(VkDevice _device, VkEvent _ev)
+{
+   (void)_device;
+   VK_FROM_HANDLE(a510_event, ev, _ev);
+   ev->signaled = false;
+   return VK_SUCCESS;
+}
+
 /* ---------- Logical Device ---------- */
 
 VKAPI_ATTR VkResult VKAPI_CALL
