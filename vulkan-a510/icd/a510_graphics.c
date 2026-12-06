@@ -309,6 +309,8 @@ a510_compile_graphics_stage(struct a510_device *dev,
             nir_address_format_32bit_offset);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo,
             nir_address_format_32bit_index_offset);
+   NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+            nir_address_format_64bit_global);
 
    uint32_t upload_unit = dev->compiler->const_upload_unit; /* 4 vec4s on A510 */
    uint32_t push_vec4s = (pl && pl->push_const_size > 0u)
@@ -419,6 +421,10 @@ a510_blend_factor(VkBlendFactor f)
    case VK_BLEND_FACTOR_CONSTANT_ALPHA:           return FACTOR_CONSTANT_ALPHA;
    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return FACTOR_ONE_MINUS_CONSTANT_ALPHA;
    case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE:       return FACTOR_SRC_ALPHA_SATURATE;
+   case VK_BLEND_FACTOR_SRC1_COLOR:               return FACTOR_SRC1_COLOR;
+   case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR:     return FACTOR_ONE_MINUS_SRC1_COLOR;
+   case VK_BLEND_FACTOR_SRC1_ALPHA:               return FACTOR_SRC1_ALPHA;
+   case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA:     return FACTOR_ONE_MINUS_SRC1_ALPHA;
    default:                                       return FACTOR_ONE;
    }
 }

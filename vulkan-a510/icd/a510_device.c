@@ -120,7 +120,9 @@ static const struct vk_instance_extension_table a510_instance_extensions = {
 };
 
 static const struct vk_device_extension_table a510_device_extensions = {
+   .KHR_16bit_storage = true,
    .KHR_bind_memory2 = true,
+   .KHR_buffer_device_address = true,
    .KHR_create_renderpass2 = true,
    .KHR_dedicated_allocation = true,
    .KHR_descriptor_update_template = true,
@@ -136,6 +138,7 @@ static const struct vk_device_extension_table a510_device_extensions = {
    .KHR_relaxed_block_layout = true,
    .KHR_sampler_mirror_clamp_to_edge = true,
    .KHR_separate_depth_stencil_layouts = true,
+   .KHR_shader_float16_int8 = true,
    .KHR_shader_float_controls = true,
    .KHR_spirv_1_4 = true,
    .KHR_storage_buffer_storage_class = true,
@@ -144,6 +147,7 @@ static const struct vk_device_extension_table a510_device_extensions = {
    .EXT_external_memory_host = true,
    .EXT_host_query_reset = true,
    .EXT_scalar_block_layout = true,
+   .EXT_shader_demote_to_helper_invocation = true,
 };
 
 static void
@@ -177,9 +181,30 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
 
    struct vk_features features = {
       .independentBlend = true,
+      .dualSrcBlend = true,
+      .logicOp = true,
+      .depthClamp = true,
+      .depthBiasClamp = true,
+      .fillModeNonSolid = true,
+      .sampleRateShading = true,
+      .alphaToOne = true,
+      .shaderClipDistance = true,
+      .shaderCullDistance = true,
+      .shaderInt16 = true,
+      .shaderFloat16 = true,
+      .storageBuffer16BitAccess = true,
+      .uniformAndStorageBuffer16BitAccess = true,
       .fragmentStoresAndAtomics = true,
       .vertexPipelineStoresAndAtomics = true,
       .shaderStorageImageExtendedFormats = true,
+      .shaderStorageImageReadWithoutFormat = true,
+      .shaderStorageImageWriteWithoutFormat = true,
+      .shaderSampledImageArrayDynamicIndexing = true,
+      .shaderStorageBufferArrayDynamicIndexing = true,
+      .shaderUniformBufferArrayDynamicIndexing = true,
+      .shaderStorageImageArrayDynamicIndexing = true,
+      .shaderDemoteToHelperInvocation = true,
+      .bufferDeviceAddress = true,
       .samplerAnisotropy = true,
       .timelineSemaphore = true,
       .hostQueryReset = true,
@@ -277,7 +302,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
       .subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
       .subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT,
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
-      .maxMemoryAllocationSize = 64u * 1024u * 1024u,
+      .maxMemoryAllocationSize = 16u * 1024u * 1024u,
    };
    snprintf(props.deviceName, sizeof(props.deviceName), "Qualcomm Adreno 510 (A510Metal)");
    snprintf(props.driverName, sizeof(props.driverName), "A510Metal");
@@ -303,7 +328,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
    pdev->vk.supported_sync_types = pdev->sync_types;
 
    pdev->mem_props.memoryHeapCount = 1u;
-   pdev->mem_props.memoryHeaps[0].size = 512ull * 1024ull * 1024ull;
+   pdev->mem_props.memoryHeaps[0].size = 72ull * 1024ull * 1024ull;
    pdev->mem_props.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
    pdev->mem_props.memoryTypeCount = 1u;
    pdev->mem_props.memoryTypes[0].heapIndex = 0u;

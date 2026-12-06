@@ -139,8 +139,13 @@ static void a510_m2v_mark_cb(uint32_t value) {
 
 static void a510_pub_problem_cb(const char *problem) {
     if (!problem || !problem[0] || !g_pub_mc.conn) return;
+    if (strncmp(problem, "native-metal: base limits:", 26) == 0) return;
+    const char *p = problem;
+    if (strncmp(p, "native-metal: ", 14) == 0) p += 14;
+    if (strncmp(p, "render pipeline refused: ", 25) == 0) p += 25;
+    if (strncmp(p, "render pipeline: ", 17) == 0) p += 17;
     char msg[64];
-    snprintf(msg, sizeof(msg), "P %.58s", problem);
+    snprintf(msg, sizeof(msg), "P %.60s", p);
     a510_report_text(&g_pub_mc, msg);
 }
 

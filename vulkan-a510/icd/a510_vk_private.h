@@ -64,7 +64,7 @@
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
 #define A510_CMD_BO_BYTES           (512u * 1024u) /* 512 KiB per command IB */
-#define A510_SHADER_ARENA_BYTES     (4u * 1024u * 1024u) /* 4 MiB shared shader BO */
+#define A510_SHADER_ARENA_BYTES     (1u * 1024u * 1024u) /* 1 MiB shared shader BO */
 
 struct a510_image_view;
 struct a510_sampler;
