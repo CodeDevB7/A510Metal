@@ -147,6 +147,10 @@ static void a510_pub_problem_cb(const char *problem) {
     char msg[64];
     snprintf(msg, sizeof(msg), "P %.60s", p);
     a510_report_text(&g_pub_mc, msg);
+    if (strlen(p) > 60u) {
+        snprintf(msg, sizeof(msg), "P2 %.59s", p + 60u);
+        a510_report_text(&g_pub_mc, msg);
+    }
 }
 
 static void a510_pub_missing_cb(const char *cls, const char *sel) {

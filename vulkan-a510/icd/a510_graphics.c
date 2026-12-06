@@ -226,10 +226,16 @@ a510_lower_tex_derefs_cb(nir_builder *b, nir_tex_instr *tex, void *data)
    return progress;
 }
 
+struct a510_image_lower_ctx {
+   const struct a510_pipeline_layout *layout;
+   bool uses_input_attachment;
+};
+
 static bool
 a510_lower_image_derefs_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   const struct a510_pipeline_layout *pl = (const struct a510_pipeline_layout *)data;
+   struct a510_image_lower_ctx *ctx = (struct a510_image_lower_ctx *)data;
+   const struct a510_pipeline_layout *pl = ctx->layout;
    switch (intr->intrinsic) {
    case nir_intrinsic_image_deref_load:
    case nir_intrinsic_image_deref_store:
@@ -239,6 +245,66 @@ a510_lower_image_derefs_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data
    case nir_intrinsic_image_deref_samples: {
       nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
       nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+
+      /* Metal FramebufferFetch ([[color(n)]]) lowers via metal2vulkan to a
+       * VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT (Dim::SubpassData OpImageRead).
+       * Lower directly to a 2D txf (isam) at ivec2(gl_FragCoord.xy) + offset
+       * reading the linear color attachment bound in SB4_FS_TEX. */
+      if (intr->intrinsic == nir_intrinsic_image_deref_load &&
+          deref && glsl_type_is_image(deref->type)) {
+         enum glsl_sampler_dim dim = glsl_get_sampler_dim(deref->type);
+         if (dim == GLSL_SAMPLER_DIM_SUBPASS || dim == GLSL_SAMPLER_DIM_SUBPASS_MS) {
+            uint32_t slot = 0u;
+            if (var && pl && var->data.descriptor_set < A510_MAX_SETS &&
+                var->data.binding < A510_MAX_BINDINGS_PER_SET) {
+               int8_t s = pl->tex_slot[var->data.descriptor_set][var->data.binding];
+               if (s >= 0)
+                  slot = (uint32_t)s;
+            }
+            b->cursor = nir_before_instr(&intr->instr);
+            nir_def *fc = nir_f2i32(b, nir_trim_vector(b, nir_load_frag_coord(b), 2));
+            nir_def *off = nir_trim_vector(b, intr->src[1].ssa, 2);
+            nir_def *coord = nir_iadd(b, fc, off);
+
+            nir_alu_type raw_dt =
+               nir_get_nir_type_for_glsl_base_type(glsl_get_sampler_result_type(deref->type));
+            nir_alu_type base_dt = nir_alu_type_get_base_type(raw_dt);
+            if (base_dt != nir_type_float && base_dt != nir_type_int && base_dt != nir_type_uint)
+               base_dt = nir_type_float;
+
+            nir_tex_instr *tex = nir_tex_instr_create(b->shader, 2);
+            tex->op = nir_texop_txf;
+            tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+            tex->is_array = false;
+            tex->is_shadow = false;
+            tex->coord_components = 2;
+            tex->texture_index = slot;
+            tex->sampler_index = 0u;
+            tex->can_speculate = false;
+            tex->dest_type = base_dt | 32;
+            tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
+            tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+
+            nir_def_init(&tex->instr, &tex->def, 4, 32);
+            nir_builder_instr_insert(b, &tex->instr);
+
+            nir_def *res = &tex->def;
+            if (intr->def.num_components < 4)
+               res = nir_trim_vector(b, res, intr->def.num_components);
+            if (intr->def.bit_size == 16) {
+               if (base_dt == nir_type_float)
+                  res = nir_f2f16(b, res);
+               else if (base_dt == nir_type_int)
+                  res = nir_i2i16(b, res);
+               else
+                  res = nir_u2u16(b, res);
+            }
+            nir_def_replace(&intr->def, res);
+            ctx->uses_input_attachment = true;
+            return true;
+         }
+      }
+
       uint32_t slot = 0u;
       if (var && pl && var->data.descriptor_set < A510_MAX_SETS &&
           var->data.binding < A510_MAX_BINDINGS_PER_SET) {
@@ -255,14 +321,19 @@ a510_lower_image_derefs_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data
    }
 }
 
-void
+bool
 a510_lower_shader_tex_and_images(struct nir_shader *nir,
                                  const struct a510_pipeline_layout *pl)
 {
    NIR_PASS(_, nir, nir_shader_tex_pass, a510_lower_tex_derefs_cb,
             nir_metadata_control_flow, (void *)pl);
+   struct a510_image_lower_ctx ictx = {
+      .layout = pl,
+      .uses_input_attachment = false,
+   };
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_image_derefs_cb,
-            nir_metadata_control_flow, (void *)pl);
+            nir_metadata_control_flow, &ictx);
+   return ictx.uses_input_attachment;
 }
 
 static VkResult
@@ -273,7 +344,8 @@ a510_compile_graphics_stage(struct a510_device *dev,
                             struct ir3_shader_variant **out_variant,
                             A510KnlBo *out_bo,
                             uint64_t *out_iova,
-                            uint32_t *out_push_dwords)
+                            uint32_t *out_push_dwords,
+                            bool *out_uses_input_attachment)
 {
    const struct spirv_to_nir_options spirv_opts = {
       .environment = NIR_SPIRV_VULKAN,
@@ -327,7 +399,9 @@ a510_compile_graphics_stage(struct a510_device *dev,
    };
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_gfx_intrinsics_cb,
             nir_metadata_control_flow, &lctx);
-   a510_lower_shader_tex_and_images(nir, pl);
+   bool uses_ia = a510_lower_shader_tex_and_images(nir, pl);
+   if (out_uses_input_attachment)
+      *out_uses_input_attachment = uses_ia;
 
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
@@ -484,7 +558,8 @@ a510_CreateGraphicsPipelines(VkDevice _device,
       }
 
       VkResult vr = a510_compile_graphics_stage(
-         dev, vs_ci, pl, &pipe->vs_shader, &pipe->vs_variant, &pipe->vs_bo, &pipe->vs_iova, &pipe->vs_push_dwords);
+         dev, vs_ci, pl, &pipe->vs_shader, &pipe->vs_variant, &pipe->vs_bo, &pipe->vs_iova,
+         &pipe->vs_push_dwords, NULL);
       if (vr != VK_SUCCESS) {
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vr;
@@ -492,7 +567,8 @@ a510_CreateGraphicsPipelines(VkDevice _device,
 
       if (fs_ci) {
          vr = a510_compile_graphics_stage(
-            dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_iova, &pipe->fs_push_dwords);
+            dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_iova,
+            &pipe->fs_push_dwords, &pipe->uses_input_attachment);
          if (vr != VK_SUCCESS) {
             if (pipe->vs_bo.handle)
                (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
@@ -633,6 +709,7 @@ a510_CreateGraphicsPipelines(VkDevice _device,
             if (ds == VK_DYNAMIC_STATE_VIEWPORT) pipe->dynamic_viewport = true;
             else if (ds == VK_DYNAMIC_STATE_SCISSOR) pipe->dynamic_scissor = true;
             else if (ds == VK_DYNAMIC_STATE_BLEND_CONSTANTS) pipe->dynamic_blend_constants = true;
+            else if (ds == VK_DYNAMIC_STATE_STENCIL_REFERENCE) pipe->dynamic_stencil_reference = true;
          }
       }
       if (ci->pViewportState) {
@@ -1064,9 +1141,15 @@ a510_CmdNextSubpass2(VkCommandBuffer commandBuffer,
                      const VkSubpassBeginInfo *pSubpassBeginInfo,
                      const VkSubpassEndInfo *pSubpassEndInfo)
 {
-   (void)commandBuffer;
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    (void)pSubpassBeginInfo;
    (void)pSubpassEndInfo;
+
+   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+   a510_emit_event_write(cmd, PC_CCU_FLUSH_DEPTH_TS, true);
+   a510_emit_uche_invalidate(&cmd->ib);
+   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -2052,9 +2135,15 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0u);
    a510_ib_pkt4(ib, REG_A5XX_RB_STENCIL_CONTROL, 1u);
    a510_ib_push(ib, pipe->rb_stencil_control);
+   uint32_t sref_f = pipe->rb_stencilrefmask;
+   uint32_t sref_b = pipe->rb_stencilrefmask_bf;
+   if (pipe->dynamic_stencil_reference) {
+      sref_f = (sref_f & ~0xFFu) | A5XX_RB_STENCILREFMASK_STENCILREF(cmd->stencil_ref[0]);
+      sref_b = (sref_b & ~0xFFu) | A5XX_RB_STENCILREFMASK_BF_STENCILREF(cmd->stencil_ref[1]);
+   }
    a510_ib_pkt4(ib, REG_A5XX_RB_STENCILREFMASK, 2u);
-   a510_ib_push(ib, pipe->rb_stencilrefmask);
-   a510_ib_push(ib, pipe->rb_stencilrefmask_bf);
+   a510_ib_push(ib, sref_f);
+   a510_ib_push(ib, sref_b);
 
    bool fragz = fs->no_earlyz || fs->has_kill || fs->writes_pos;
    a510_ib_pkt4(ib, REG_A5XX_RB_DEPTH_CNTL, 1u);
@@ -2179,6 +2268,16 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
                                    pipe->vs_push_dwords, true, first_vertex, first_instance, indexed);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO,
                                    pipe->fs_push_dwords, false, 0u, 0u, false);
+
+   /* FramebufferFetch reads the active linear color attachment through TPL1 (isam).
+    * Flush prior RB/CCU writes in BYPASS mode to DRAM and invalidate UCHE/TPL1 so
+    * every draw observes rasterization-ordered color attachment contents. */
+   if (pipe->uses_input_attachment) {
+      a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+      a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+      a510_emit_uche_invalidate(ib);
+      a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+   }
 }
 
 static uint32_t

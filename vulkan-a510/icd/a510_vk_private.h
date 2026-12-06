@@ -317,6 +317,7 @@ struct a510_pipeline {
    A510KnlBo fs_bo;
    uint64_t fs_iova;
    uint32_t fs_push_dwords;
+   bool uses_input_attachment;
 
    /* Vertex input */
    uint32_t vb_count;
@@ -349,6 +350,7 @@ struct a510_pipeline {
    bool dynamic_viewport;
    bool dynamic_scissor;
    bool dynamic_blend_constants;
+   bool dynamic_stencil_reference;
 };
 
 struct a510_cmd_buffer {
@@ -459,7 +461,7 @@ void a510_emit_storage_images(struct a510_cmd_buffer *cmd,
                               enum a4xx_state_block sb_tex,
                               enum a4xx_state_block sb_ssbo,
                               uint32_t *cbuf, uint32_t *max_dw);
-void a510_lower_shader_tex_and_images(struct nir_shader *nir,
+bool a510_lower_shader_tex_and_images(struct nir_shader *nir,
                                       const struct a510_pipeline_layout *pl);
 
 /* Inline PM4 helpers */

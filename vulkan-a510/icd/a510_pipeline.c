@@ -171,7 +171,7 @@ a510_CreateComputePipelines(VkDevice _device,
       };
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_vulkan_intrinsics_cb,
                nir_metadata_control_flow, &lctx);
-      a510_lower_shader_tex_and_images(nir, pl);
+      (void)a510_lower_shader_tex_and_images(nir, pl);
 
       nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 

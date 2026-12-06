@@ -261,13 +261,17 @@ a510_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *
    (void)pDependencyInfo;
 
    a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
+   if (cmd->in_render_pass) {
+      a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+      a510_emit_event_write(cmd, PC_CCU_FLUSH_DEPTH_TS, true);
+   }
    a510_ib_pkt4(&cmd->ib, A510_REG_UCHE_CACHE_INVALIDATE_MIN, 5u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0u);
    a510_ib_push(&cmd->ib, 0x12u);
-   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_ME, 0u);
+   a510_ib_pkt7(&cmd->ib, A510_CP_WAIT_FOR_IDLE, 0u);
 }
 
 /* ---------- Compute Binding & Dispatch ---------- */
