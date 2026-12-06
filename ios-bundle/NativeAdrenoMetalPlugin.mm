@@ -12,6 +12,7 @@
 #include "a510_smoke_runner.h"
 #ifdef A510_HAVE_METAL_BRIDGE
 #include "bridge/NativeMetalBridge.h"
+#include "bridge/NativeMetalObjects.h"
 #include "NativeBridgeMetalFrontend.h"
 #endif
 
