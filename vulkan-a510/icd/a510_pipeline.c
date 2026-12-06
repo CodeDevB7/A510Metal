@@ -134,6 +134,7 @@ a510_CreateComputePipelines(VkDevice _device,
       /* Match Turnip/Freedreno bindful counts and standard NIR variable lowering. */
       nir->info.num_ubos = pl ? pl->num_ubos : 0u;
       nir->info.num_ssbos = pl ? pl->num_ssbos : 0u;
+      nir->info.num_images = pl ? pl->num_images : 0u;
 
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_split_var_copies);
@@ -168,6 +169,7 @@ a510_CreateComputePipelines(VkDevice _device,
       };
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_vulkan_intrinsics_cb,
                nir_metadata_control_flow, &lctx);
+      a510_lower_shader_tex_and_images(nir, pl);
 
       nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
@@ -206,18 +208,14 @@ a510_CreateComputePipelines(VkDevice _device,
 
       /* ir3_shader_create_variant() already runs assemble_variant() and frees v->ir;
        * the assembled Adreno 510 binary lives directly in pipe->variant->bin. */
-      uint32_t bin_bytes = pipe->variant->info.size;
-      uint64_t bo_bytes = align64(bin_bytes, 4096ull);
-      if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, &pipe->shader_bo) != 0 ||
-          a510_knl_bo_cpu_map(&dev->knl, &pipe->shader_bo) != 0) {
-         (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+      pipe->shader_iova = a510_alloc_shader_binary(dev, pipe->variant->bin,
+                                                   pipe->variant->info.size, &pipe->shader_bo);
+      if (!pipe->shader_iova) {
          ralloc_free(pipe->variant);
          ir3_shader_destroy(pipe->shader);
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       }
-      memcpy(pipe->shader_bo.cpu_ptr, pipe->variant->bin, bin_bytes);
-      __sync_synchronize();
 
       pPipelines[i] = a510_pipeline_to_handle(pipe);
    }

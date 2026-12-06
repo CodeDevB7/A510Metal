@@ -226,6 +226,45 @@ a510_lower_tex_derefs_cb(nir_builder *b, nir_tex_instr *tex, void *data)
    return progress;
 }
 
+static bool
+a510_lower_image_derefs_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const struct a510_pipeline_layout *pl = (const struct a510_pipeline_layout *)data;
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_deref_load:
+   case nir_intrinsic_image_deref_store:
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+   case nir_intrinsic_image_deref_size:
+   case nir_intrinsic_image_deref_samples: {
+      nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+      nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+      uint32_t slot = 0u;
+      if (var && pl && var->data.descriptor_set < A510_MAX_SETS &&
+          var->data.binding < A510_MAX_BINDINGS_PER_SET) {
+         int8_t s = pl->image_slot[var->data.descriptor_set][var->data.binding];
+         if (s >= 0)
+            slot = (uint32_t)s;
+      }
+      b->cursor = nir_before_instr(&intr->instr);
+      nir_rewrite_image_intrinsic(intr, nir_imm_int(b, (int)slot), nir_image_intrinsic_type_default);
+      return true;
+   }
+   default:
+      return false;
+   }
+}
+
+void
+a510_lower_shader_tex_and_images(struct nir_shader *nir,
+                                 const struct a510_pipeline_layout *pl)
+{
+   NIR_PASS(_, nir, nir_shader_tex_pass, a510_lower_tex_derefs_cb,
+            nir_metadata_control_flow, (void *)pl);
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_image_derefs_cb,
+            nir_metadata_control_flow, (void *)pl);
+}
+
 static VkResult
 a510_compile_graphics_stage(struct a510_device *dev,
                             const VkPipelineShaderStageCreateInfo *stage_ci,
@@ -233,6 +272,7 @@ a510_compile_graphics_stage(struct a510_device *dev,
                             struct ir3_shader **out_shader,
                             struct ir3_shader_variant **out_variant,
                             A510KnlBo *out_bo,
+                            uint64_t *out_iova,
                             uint32_t *out_push_dwords)
 {
    const struct spirv_to_nir_options spirv_opts = {
@@ -253,6 +293,7 @@ a510_compile_graphics_stage(struct a510_device *dev,
 
    nir->info.num_ubos = pl ? pl->num_ubos : 0u;
    nir->info.num_ssbos = pl ? pl->num_ssbos : 0u;
+   nir->info.num_images = pl ? pl->num_images : 0u;
 
    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
    NIR_PASS(_, nir, nir_split_var_copies);
@@ -284,8 +325,7 @@ a510_compile_graphics_stage(struct a510_device *dev,
    };
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, a510_lower_gfx_intrinsics_cb,
             nir_metadata_control_flow, &lctx);
-   NIR_PASS(_, nir, nir_shader_tex_pass, a510_lower_tex_derefs_cb,
-            nir_metadata_control_flow, (void *)pl);
+   a510_lower_shader_tex_and_images(nir, pl);
 
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
@@ -318,20 +358,16 @@ a510_compile_graphics_stage(struct a510_device *dev,
       return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
    }
 
-   uint32_t bin_bytes = v->info.size;
-   uint64_t bo_bytes = align64(bin_bytes, 4096ull);
-   if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, out_bo) != 0 ||
-       a510_knl_bo_cpu_map(&dev->knl, out_bo) != 0) {
-      (void)a510_knl_bo_free(&dev->knl, out_bo);
+   uint64_t sh_iova = a510_alloc_shader_binary(dev, v->bin, v->info.size, out_bo);
+   if (!sh_iova) {
       ralloc_free(v);
       ir3_shader_destroy(sh);
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    }
-   memcpy(out_bo->cpu_ptr, v->bin, bin_bytes);
-   __sync_synchronize();
 
    *out_shader = sh;
    *out_variant = v;
+   *out_iova = sh_iova;
    return VK_SUCCESS;
 }
 
@@ -442,7 +478,7 @@ a510_CreateGraphicsPipelines(VkDevice _device,
       }
 
       VkResult vr = a510_compile_graphics_stage(
-         dev, vs_ci, pl, &pipe->vs_shader, &pipe->vs_variant, &pipe->vs_bo, &pipe->vs_push_dwords);
+         dev, vs_ci, pl, &pipe->vs_shader, &pipe->vs_variant, &pipe->vs_bo, &pipe->vs_iova, &pipe->vs_push_dwords);
       if (vr != VK_SUCCESS) {
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vr;
@@ -450,9 +486,10 @@ a510_CreateGraphicsPipelines(VkDevice _device,
 
       if (fs_ci) {
          vr = a510_compile_graphics_stage(
-            dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_push_dwords);
+            dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_iova, &pipe->fs_push_dwords);
          if (vr != VK_SUCCESS) {
-            (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
+            if (pipe->vs_bo.handle)
+               (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
             ralloc_free(pipe->vs_variant);
             ir3_shader_destroy(pipe->vs_shader);
             vk_object_free(&dev->vk, pAllocator, pipe);
@@ -696,20 +733,10 @@ a510_emit_restore_state(struct a510_cmd_buffer *cmd)
    a510_ib_push(ib, 0u);
    a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_LAYERED, 1u);
    a510_ib_push(ib, 0u);
-}
-
-static uint32_t
-a510_pack_rp_clear_color(const struct a510_format_info *fi, const VkClearColorValue *c)
-{
-   if (fi->is_uint) return c->uint32[0];
-   if (fi->is_sint) return (uint32_t)c->int32[0];
-   uint32_t r = (uint32_t)(CLAMP(c->float32[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-   uint32_t g = (uint32_t)(CLAMP(c->float32[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-   uint32_t b = (uint32_t)(CLAMP(c->float32[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-   uint32_t a = (uint32_t)(CLAMP(c->float32[3], 0.0f, 1.0f) * 255.0f + 0.5f);
-   if (fi->swap == WXYZ)
-      return (a << 24) | (r << 16) | (g << 8) | b;
-   return (a << 24) | (b << 16) | (g << 8) | r;
+   if (cmd->device->border_color_bo.handle) {
+      a510_ib_pkt4(ib, REG_A5XX_TPL1_TP_BORDER_COLOR_BASE_ADDR, 2u);
+      a510_ib_addr(ib, cmd->device->border_color_bo.iova);
+   }
 }
 
 static void
@@ -850,45 +877,7 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    cmd->render_area = pRenderPassBegin->renderArea;
    cmd->gfx_prog_dirty = true;
 
-   /* 1. Perform LOAD_OP_CLEAR on attachments in linear memory before entering BYPASS rendering. */
-   bool cleared_any = false;
-   for (uint32_t i = 0u; i < rp->attachment_count && i < fb->attachment_count; ++i) {
-      if (rp->attachments[i].load_op != VK_ATTACHMENT_LOAD_OP_CLEAR)
-         continue;
-      if (i >= pRenderPassBegin->clearValueCount || !pRenderPassBegin->pClearValues)
-         continue;
-      struct a510_image_view *iv = fb->attachments[i];
-      if (!iv || !iv->image)
-         continue;
-
-      const VkClearValue *cv = &pRenderPassBegin->pClearValues[i];
-      uint32_t pat = 0u;
-      if (iv->fmt.is_depth || iv->fmt.is_stencil) {
-         if (iv->fmt.depth_fmt == DEPTH5_32) {
-            memcpy(&pat, &cv->depthStencil.depth, sizeof(pat));
-         } else if (iv->fmt.depth_fmt == DEPTH5_16) {
-            uint32_t z16 = (uint32_t)(CLAMP(cv->depthStencil.depth, 0.0f, 1.0f) * 65535.0f + 0.5f);
-            pat = (z16 << 16) | z16;
-         } else {
-            uint32_t z24 = (uint32_t)(CLAMP(cv->depthStencil.depth, 0.0f, 1.0f) * 16777215.0f + 0.5f);
-            pat = (z24 & 0xFFFFFFu) | ((cv->depthStencil.stencil & 0xFFu) << 24);
-         }
-      } else {
-         pat = a510_pack_rp_clear_color(&iv->fmt, &cv->color);
-      }
-
-      uint32_t mip = MIN2(iv->range.baseMipLevel, iv->image->mip_levels - 1u);
-      uint64_t addr = iv->image->iova + iv->offset;
-      a510_emit_mem_fill(&cmd->ib, addr, iv->image->mips[mip].size, pat);
-      cleared_any = true;
-   }
-   if (cleared_any) {
-      a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
-      a510_emit_uche_invalidate(&cmd->ib);
-      a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
-   }
-
-   /* 2. Emit fd5_emit_sysmem_prep (BYPASS mode direct to linear DRAM attachments). */
+   /* 1. Emit fd5_emit_sysmem_prep (BYPASS mode direct to linear DRAM attachments). */
    a510_emit_restore_state(cmd);
    a510_emit_event_write(cmd, LRZ_FLUSH_INVALIDATE, false);
    a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_LRZ_CNTL, 1u);
@@ -934,6 +923,134 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    a510_ib_push(&cmd->ib, 1u);
 
    a510_emit_mrt_and_zs(cmd);
+
+   /* 2. Hardware LOAD_OP_CLEAR via exact Mesa fd5_clear (RB_CLEAR_CNTL_FAST_CLEAR + CCU_RESOLVE).
+    * Runs in O(1) PM4 words (~20 dwords per attachment) at full DRAM bandwidth for 1920x1080+! */
+   uint32_t rx1 = (uint32_t)CLAMP(pRenderPassBegin->renderArea.offset.x, 0, (int32_t)(w - 1u));
+   uint32_t ry1 = (uint32_t)CLAMP(pRenderPassBegin->renderArea.offset.y, 0, (int32_t)(h - 1u));
+   uint32_t rx2 = (pRenderPassBegin->renderArea.extent.width > 0u)
+                     ? MIN2(rx1 + pRenderPassBegin->renderArea.extent.width - 1u, w - 1u)
+                     : (w - 1u);
+   uint32_t ry2 = (pRenderPassBegin->renderArea.extent.height > 0u)
+                     ? MIN2(ry1 + pRenderPassBegin->renderArea.extent.height - 1u, h - 1u)
+                     : (h - 1u);
+
+   bool cleared_any = false;
+   bool mrt0_clobbered = false;
+   if (pRenderPassBegin->pClearValues && pRenderPassBegin->clearValueCount > 0u) {
+      /* Clear color attachments bound to MRT 0..7 */
+      for (uint32_t c = 0u; c < rp->color_count; ++c) {
+         uint32_t att = rp->color_attachments[c];
+         if (att == VK_ATTACHMENT_UNUSED || att >= rp->attachment_count ||
+             att >= fb->attachment_count || att >= pRenderPassBegin->clearValueCount)
+            continue;
+         if (rp->attachments[att].load_op != VK_ATTACHMENT_LOAD_OP_CLEAR)
+            continue;
+         struct a510_image_view *iv = fb->attachments[att];
+         if (!iv || !iv->image)
+            continue;
+
+         if (!cleared_any) {
+            a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_RESOLVE_CNTL_1, 2u);
+            a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_1_X(rx1) | A5XX_RB_RESOLVE_CNTL_1_Y(ry1));
+            a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_2_X(rx2) | A5XX_RB_RESOLVE_CNTL_2_Y(ry2));
+            a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_RENDER_CNTL, 1u);
+            a510_ib_push(&cmd->ib, 0x00000000u);
+            a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_SC_CNTL, 1u);
+            a510_ib_push(&cmd->ib, 0x00000008u);
+         }
+         uint32_t clear_dw[4] = { 0 };
+         a510_pack_clear_color(&iv->fmt, &pRenderPassBegin->pClearValues[att].color, clear_dw);
+         a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
+         a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0 + c));
+         a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+         a510_ib_push(&cmd->ib, A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xfu));
+         a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_COLOR_DW0, 4u);
+         a510_ib_push(&cmd->ib, clear_dw[0]);
+         a510_ib_push(&cmd->ib, clear_dw[1]);
+         a510_ib_push(&cmd->ib, clear_dw[2]);
+         a510_ib_push(&cmd->ib, clear_dw[3]);
+         a510_emit_event_write(cmd, CCU_RESOLVE, true);
+         cleared_any = true;
+      }
+
+      /* Clear depth/stencil attachment */
+      uint32_t zatt = rp->depth_attachment;
+      if (zatt != VK_ATTACHMENT_UNUSED && zatt < rp->attachment_count &&
+          zatt < fb->attachment_count && zatt < pRenderPassBegin->clearValueCount) {
+         bool clear_d = (rp->attachments[zatt].load_op == VK_ATTACHMENT_LOAD_OP_CLEAR);
+         bool clear_s = (rp->attachments[zatt].stencil_load_op == VK_ATTACHMENT_LOAD_OP_CLEAR);
+         struct a510_image_view *zs = fb->attachments[zatt];
+         if ((clear_d || clear_s) && zs && zs->image) {
+            if (!cleared_any) {
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_RESOLVE_CNTL_1, 2u);
+               a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_1_X(rx1) | A5XX_RB_RESOLVE_CNTL_1_Y(ry1));
+               a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_2_X(rx2) | A5XX_RB_RESOLVE_CNTL_2_Y(ry2));
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_RENDER_CNTL, 1u);
+               a510_ib_push(&cmd->ib, 0x00000000u);
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_SC_CNTL, 1u);
+               a510_ib_push(&cmd->ib, 0x00000008u);
+            }
+            const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[zatt].depthStencil;
+            if (zs->fmt.depth_fmt == DEPTH5_32) {
+               /* Per Mesa fd5_draw.c:229, DEPTH5_32 does not use BLIT_ZS fast clear;
+                * clear via MRT0 RB5_R32_FLOAT and re-emit MRT0 right after. */
+               uint32_t z32 = 0u;
+               memcpy(&z32, &ds->depth, sizeof(z32));
+               uint64_t zs_iova = zs->image->iova + zs->offset;
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_MRT_BUF_INFO(0), 5u);
+               a510_ib_push(&cmd->ib, A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R32_FLOAT) |
+                                      A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+                                      A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(WZYX));
+               a510_ib_push(&cmd->ib, A5XX_RB_MRT_PITCH(zs->pitch));
+               a510_ib_push(&cmd->ib, A5XX_RB_MRT_ARRAY_PITCH(MAX2(zs->layer_stride, 128u)));
+               a510_ib_addr(&cmd->ib, zs_iova);
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
+               a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0));
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+               a510_ib_push(&cmd->ib, A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xfu));
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_COLOR_DW0, 4u);
+               a510_ib_push(&cmd->ib, z32);
+               a510_ib_push(&cmd->ib, 0u);
+               a510_ib_push(&cmd->ib, 0u);
+               a510_ib_push(&cmd->ib, 0u);
+               a510_emit_event_write(cmd, CCU_RESOLVE, true);
+               a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+               a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+               a510_emit_event_write(cmd, PC_CCU_INVALIDATE_DEPTH, false);
+               mrt0_clobbered = true;
+            } else {
+               uint32_t zval = 0u;
+               if (zs->fmt.depth_fmt == DEPTH5_16) {
+                  zval = (uint32_t)(CLAMP(ds->depth, 0.0f, 1.0f) * 65535.0f + 0.5f);
+               } else {
+                  uint32_t z24 = (uint32_t)(CLAMP(ds->depth, 0.0f, 1.0f) * 16777215.0f + 0.5f);
+                  zval = (z24 & 0xFFFFFFu) | ((ds->stencil & 0xFFu) << 24);
+               }
+               uint32_t mask = (clear_d ? 0x1u : 0u) | (clear_s ? 0x2u : 0u);
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
+               a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_ZS));
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+               a510_ib_push(&cmd->ib, A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(mask));
+               a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_COLOR_DW0, 1u);
+               a510_ib_push(&cmd->ib, zval);
+               a510_emit_event_write(cmd, CCU_RESOLVE, true);
+            }
+            cleared_any = true;
+         }
+      }
+   }
+
+   if (cleared_any) {
+      a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_RESOLVE_CNTL_1, 2u);
+      a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_1_X(0u) | A5XX_RB_RESOLVE_CNTL_1_Y(0u));
+      a510_ib_push(&cmd->ib, A5XX_RB_RESOLVE_CNTL_2_X(w - 1u) | A5XX_RB_RESOLVE_CNTL_2_Y(h - 1u));
+      if (mrt0_clobbered)
+         a510_emit_mrt_and_zs(cmd);
+      a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1205,11 +1322,12 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
    a510_ib_push(ib, 0u);
 
    /* HLSQ_*_CNTL */
+   bool has_images = (pipe->layout && pipe->layout->num_images > 0u);
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_VS_CNTL, 5u);
    a510_ib_push(ib, A5XX_HLSQ_VS_CNTL_INSTRLEN(vs_instrlen) |
                     COND(vs->has_ssbo, A5XX_HLSQ_VS_CNTL_SSBO_ENABLE));
    a510_ib_push(ib, A5XX_HLSQ_FS_CNTL_INSTRLEN(fs_instrlen) |
-                    COND(fs->has_ssbo, A5XX_HLSQ_FS_CNTL_SSBO_ENABLE));
+                    COND(fs->has_ssbo || has_images, A5XX_HLSQ_FS_CNTL_SSBO_ENABLE));
    a510_ib_push(ib, 0u);
    a510_ib_push(ib, 0u);
    a510_ib_push(ib, 0u);
@@ -1316,7 +1434,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
 
    /* SP_VS_OBJ_START + VS shader preload */
    a510_ib_pkt4(ib, REG_A5XX_SP_VS_OBJ_START, 2u);
-   a510_ib_addr(ib, pipe->vs_bo.iova);
+   a510_ib_addr(ib, pipe->vs_iova);
    a510_emit_stage_shader_preload(ib, vs, SB4_VS_SHADER, vs_instrlen);
 
    a510_ib_pkt4(ib, REG_A5XX_PC_PRIM_VTX_CNTL, 1u);
@@ -1332,7 +1450,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
 
    /* SP_FS_OBJ_START */
    a510_ib_pkt4(ib, REG_A5XX_SP_FS_OBJ_START, 2u);
-   a510_ib_addr(ib, pipe->fs_bo.iova);
+   a510_ib_addr(ib, pipe->fs_iova);
 
    /* HLSQ_CONTROL_0..4 */
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_CONTROL_0_REG, 5u);
@@ -1526,14 +1644,116 @@ a510_emit_vertex_inputs(struct a510_cmd_buffer *cmd)
    a510_ib_push(ib, A5XX_VFD_CONTROL_0_VTXCNT(j));
 }
 
+void
+a510_emit_storage_images(struct a510_cmd_buffer *cmd,
+                         const struct a510_pipeline_layout *pl,
+                         struct a510_descriptor_set *const *sets,
+                         const struct ir3_shader_variant *v,
+                         enum a4xx_state_block sb_tex,
+                         enum a4xx_state_block sb_ssbo,
+                         uint32_t *cbuf, uint32_t *max_dw)
+{
+   if (!pl || pl->num_images == 0u || !v)
+      return;
+
+   A510IbWriter *ib = &cmd->ib;
+   const struct ir3_const_state *cs = ir3_const_state(v);
+   const struct ir3_ibo_mapping *m = &v->image_mapping;
+
+   struct a510_image_view *imgs[A510_MAX_IMAGES] = { 0 };
+   for (uint32_t s = 0u; s < pl->set_count; ++s) {
+      struct a510_descriptor_set *ds = sets[s];
+      if (!ds) continue;
+      for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
+         int8_t is = pl->image_slot[s][b];
+         if (is >= 0 && is < (int8_t)A510_MAX_IMAGES)
+            imgs[is] = ds->entries[b].image_view;
+      }
+   }
+
+   bool upload_dims = (cs->image_dims.count > 0u) &&
+                      ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_IMAGE_DIMS, v->constlen);
+   uint32_t dims_base = upload_dims
+                           ? (cs->allocs.consts[IR3_CONST_ALLOC_IMAGE_DIMS].offset_vec4 * 4u)
+                           : 0u;
+
+   for (uint32_t idx = 0u; idx < pl->num_images && idx < A510_MAX_IMAGES; ++idx) {
+      struct a510_image_view *iv = imgs[idx];
+      if (!iv || !iv->image)
+         continue;
+      uint64_t iova = iv->image->iova + iv->offset;
+      uint32_t depth = (iv->view_type == VK_IMAGE_VIEW_TYPE_3D)
+                          ? MAX2(iv->image->extent.depth >> iv->range.baseMipLevel, 1u)
+                          : MAX2(iv->range.layerCount == VK_REMAINING_ARRAY_LAYERS
+                                    ? (iv->image->array_layers - iv->range.baseArrayLayer)
+                                    : iv->range.layerCount,
+                                 1u);
+
+      /* 1. Hardware texture descriptor for imageLoad() (exact Mesa fd5_image.c emit_image_tex) */
+      if (idx < IR3_MAX_SHADER_IMAGES && m->image_to_tex[idx] != UAV_INVALID) {
+         uint32_t tex_slot = (uint32_t)m->image_to_tex[idx] + (uint32_t)m->tex_base;
+         a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 12u);
+         a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(tex_slot) |
+                          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                          CP_LOAD_STATE4_0_STATE_BLOCK(sb_tex) |
+                          CP_LOAD_STATE4_0_NUM_UNIT(1u));
+         a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
+         a510_ib_push(ib, 0u);
+         a510_ib_push(ib, iv->texconst[0]);
+         a510_ib_push(ib, iv->texconst[1]);
+         a510_ib_push(ib, iv->texconst[2]);
+         a510_ib_push(ib, iv->texconst[3]);
+         a510_ib_push(ib, (uint32_t)(iova & 0xFFFFFFFFull));
+         a510_ib_push(ib, iv->texconst[5] | (uint32_t)((iova >> 32) & 0x1FFFFull));
+         for (int k = 6; k < 12; ++k) a510_ib_push(ib, 0u);
+      }
+
+      /* 2. Hardware SSBO descriptor for imageStore() at slot (v->num_ssbos + idx) */
+      uint32_t ssbo_slot = v->num_ssbos + idx;
+      a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 2u);
+      a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+                       CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                       CP_LOAD_STATE4_0_STATE_BLOCK(sb_ssbo) |
+                       CP_LOAD_STATE4_0_NUM_UNIT(1u));
+      a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
+      a510_ib_push(ib, 0u);
+      a510_ib_push(ib, A5XX_SSBO_1_0_FMT(iv->fmt.tex_fmt) | A5XX_SSBO_1_0_WIDTH(iv->base_width));
+      a510_ib_push(ib, A5XX_SSBO_1_1_HEIGHT(iv->base_height) | A5XX_SSBO_1_1_DEPTH(depth));
+
+      a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 2u);
+      a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+                       CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                       CP_LOAD_STATE4_0_STATE_BLOCK(sb_ssbo) |
+                       CP_LOAD_STATE4_0_NUM_UNIT(1u));
+      a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO));
+      a510_ib_push(ib, 0u);
+      a510_ib_addr(ib, iova);
+
+      /* 3. IR3_CONST_ALLOC_IMAGE_DIMS: { cpp, pitch, array_pitch } */
+      if (upload_dims && cbuf && max_dw && (cs->image_dims.mask & (1u << idx))) {
+         uint32_t off = dims_base + cs->image_dims.off[idx];
+         if (off + 3u <= 1024u) {
+            cbuf[off + 0u] = iv->fmt.cpp;
+            cbuf[off + 1u] = iv->pitch;
+            cbuf[off + 2u] = iv->layer_stride;
+            if (off + 3u > *max_dw) *max_dw = off + 3u;
+         }
+      }
+   }
+}
+
 static void
 a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
+                       const struct ir3_shader_variant *v,
                        enum a4xx_state_block sb,
                        uint32_t tex_count_reg)
 {
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : cmd->gfx_pipeline->layout;
-   if (!pl || (pl->num_textures == 0u && pl->num_samplers == 0u)) {
+   uint32_t total_tex = pl ? pl->num_textures : 0u;
+   if (v && v->image_mapping.num_tex > total_tex)
+      total_tex = v->image_mapping.num_tex;
+   if (!pl || (total_tex == 0u && pl->num_samplers == 0u)) {
       a510_ib_pkt4(ib, tex_count_reg, 1u);
       a510_ib_push(ib, 0u);
       return;
@@ -1600,7 +1820,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
    }
 
    a510_ib_pkt4(ib, tex_count_reg, 1u);
-   a510_ib_push(ib, pl->num_textures);
+   a510_ib_push(ib, total_tex);
 }
 
 static void
@@ -1747,6 +1967,11 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          cbuf[base + u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
       }
       if (base + pl->num_ubos * 2u > max_dw) max_dw = MIN2(base + pl->num_ubos * 2u, 1024u);
+   }
+
+   /* Storage images (imageLoad -> SB4_FS_TEX, imageStore -> SB4_SSBO + IMAGE_DIMS) */
+   if (!is_vs && pl && pl->num_images > 0u) {
+      a510_emit_storage_images(cmd, pl, cmd->gfx_sets, v, SB4_FS_TEX, sb_ssbo, cbuf, &max_dw);
    }
 
    /* IR3 immediate constants */
@@ -1942,8 +2167,8 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
 
    /* 8. Vertex fetch buffers & VS/FS textures, SSBOs, UBOs, push constants, immediates */
    a510_emit_vertex_inputs(cmd);
-   a510_emit_gfx_textures(cmd, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
-   a510_emit_gfx_textures(cmd, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
+   a510_emit_gfx_textures(cmd, pipe->vs_variant, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
+   a510_emit_gfx_textures(cmd, pipe->fs_variant, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO,
                                    pipe->vs_push_dwords, true, first_vertex, first_instance, indexed);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO,

@@ -7,6 +7,11 @@ using MatchingFn = void *(*)(const char *);
 using GetServiceFn = unsigned (*)(unsigned, void *);
 
 int main() {
+    /* When Phase 3B publish is active, let backboardd / QuartzCore own the GPU exclusively. */
+    if (access("/private/var/ngpu/addons/NativeAdrenoMetal.publish", R_OK) == 0) {
+        return 0;
+    }
+
     void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
     if (!iokit) return 1;
     auto matching = (MatchingFn)dlsym(iokit, "IOServiceMatching");

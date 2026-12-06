@@ -198,6 +198,19 @@ a510_CmdFillBuffer(VkCommandBuffer commandBuffer,
 
    uint64_t bytes = vk_buffer_range(&buf->vk, dstOffset, size);
    uint64_t addr = buf->iova + dstOffset;
+   if (bytes >= 65536ull && (addr & 63ull) == 0ull) {
+      /* Bulk 4 KiB-strip hardware clear via RB5_R32_UINT (avoids overflowing 512 KiB IB!). */
+      uint32_t rows = (uint32_t)MIN2(bytes / 4096ull, 16384ull);
+      if (rows > 0u) {
+         uint32_t clear_dw[4] = { data, 0u, 0u, 0u };
+         a510_emit_hw_clear_rect(cmd, RB5_R32_UINT, WZYX, false,
+                                 addr, 4096u, 4096u * rows,
+                                 0u, 0u, 1023u, rows - 1u, clear_dw);
+         uint64_t done = (uint64_t)rows * 4096ull;
+         addr += done;
+         bytes -= done;
+      }
+   }
    uint64_t dwords = bytes / 4u;
 
    /* Emit burst CP_MEM_WRITE packets (verified on physical Adreno 510 silicon!). */
@@ -224,6 +237,10 @@ a510_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
       const VkBufferCopy2 *reg = &pCopyBufferInfo->pRegions[r];
       uint64_t saddr = src->iova + reg->srcOffset;
       uint64_t daddr = dst->iova + reg->dstOffset;
+      if (reg->size >= 256ull) {
+         a510_emit_2d_buffer_copy(cmd, saddr, daddr, reg->size);
+         continue;
+      }
       uint64_t dwords = reg->size / 4u;
       for (uint64_t i = 0u; i < dwords; ++i) {
          /* A5xx CP_MEM_TO_MEM (0x73): 1 dword copy per packet. */
@@ -417,7 +434,85 @@ a510_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount
                          const VkClearAttachment *pAttachments, uint32_t rectCount,
                          const VkClearRect *pRects)
 {
-   (void)commandBuffer; (void)attachmentCount; (void)pAttachments; (void)rectCount; (void)pRects;
+   VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
+   if (!cmd->in_render_pass || !cmd->render_pass || !cmd->framebuffer ||
+       attachmentCount == 0u || rectCount == 0u)
+      return;
+   struct a510_render_pass *rp = cmd->render_pass;
+   struct a510_framebuffer *fb = cmd->framebuffer;
+   A510IbWriter *ib = &cmd->ib;
+   uint32_t w = fb->width, h = fb->height;
+
+   a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
+   a510_ib_push(ib, 0x00000000u);
+   a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_CNTL, 1u);
+   a510_ib_push(ib, 0x00000008u);
+
+   for (uint32_t ri = 0u; ri < rectCount; ++ri) {
+      const VkRect2D *rc = &pRects[ri].rect;
+      if (rc->extent.width == 0u || rc->extent.height == 0u)
+         continue;
+      uint32_t x1 = (uint32_t)CLAMP(rc->offset.x, 0, (int32_t)(w - 1u));
+      uint32_t y1 = (uint32_t)CLAMP(rc->offset.y, 0, (int32_t)(h - 1u));
+      uint32_t x2 = MIN2(x1 + rc->extent.width - 1u, w - 1u);
+      uint32_t y2 = MIN2(y1 + rc->extent.height - 1u, h - 1u);
+      a510_ib_pkt4(ib, REG_A5XX_RB_RESOLVE_CNTL_1, 2u);
+      a510_ib_push(ib, A5XX_RB_RESOLVE_CNTL_1_X(x1) | A5XX_RB_RESOLVE_CNTL_1_Y(y1));
+      a510_ib_push(ib, A5XX_RB_RESOLVE_CNTL_2_X(x2) | A5XX_RB_RESOLVE_CNTL_2_Y(y2));
+
+      for (uint32_t ai = 0u; ai < attachmentCount; ++ai) {
+         const VkClearAttachment *ca = &pAttachments[ai];
+         if (ca->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+            if (ca->colorAttachment >= rp->color_count)
+               continue;
+            uint32_t att = rp->color_attachments[ca->colorAttachment];
+            if (att == VK_ATTACHMENT_UNUSED || att >= fb->attachment_count || !fb->attachments[att])
+               continue;
+            uint32_t clear_dw[4] = { 0 };
+            a510_pack_clear_color(&fb->attachments[att]->fmt, &ca->clearValue.color, clear_dw);
+            a510_ib_pkt4(ib, REG_A5XX_RB_BLIT_CNTL, 1u);
+            a510_ib_push(ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0 + ca->colorAttachment));
+            a510_ib_pkt4(ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+            a510_ib_push(ib, A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xfu));
+            a510_ib_pkt4(ib, REG_A5XX_RB_CLEAR_COLOR_DW0, 4u);
+            a510_ib_push(ib, clear_dw[0]);
+            a510_ib_push(ib, clear_dw[1]);
+            a510_ib_push(ib, clear_dw[2]);
+            a510_ib_push(ib, clear_dw[3]);
+            a510_emit_event_write(cmd, CCU_RESOLVE, true);
+         } else if ((ca->aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
+                    rp->depth_attachment != VK_ATTACHMENT_UNUSED &&
+                    rp->depth_attachment < fb->attachment_count &&
+                    fb->attachments[rp->depth_attachment]) {
+            struct a510_image_view *zs = fb->attachments[rp->depth_attachment];
+            if (zs->fmt.depth_fmt != DEPTH5_32) {
+               uint32_t zval = 0u;
+               if (zs->fmt.depth_fmt == DEPTH5_16) {
+                  zval = (uint32_t)(CLAMP(ca->clearValue.depthStencil.depth, 0.0f, 1.0f) * 65535.0f + 0.5f);
+               } else {
+                  uint32_t z24 = (uint32_t)(CLAMP(ca->clearValue.depthStencil.depth, 0.0f, 1.0f) * 16777215.0f + 0.5f);
+                  zval = (z24 & 0xFFFFFFu) | ((ca->clearValue.depthStencil.stencil & 0xFFu) << 24);
+               }
+               uint32_t mask = ((ca->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) ? 0x1u : 0u) |
+                               ((ca->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) ? 0x2u : 0u);
+               a510_ib_pkt4(ib, REG_A5XX_RB_BLIT_CNTL, 1u);
+               a510_ib_push(ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_ZS));
+               a510_ib_pkt4(ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+               a510_ib_push(ib, A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(mask));
+               a510_ib_pkt4(ib, REG_A5XX_RB_CLEAR_COLOR_DW0, 1u);
+               a510_ib_push(ib, zval);
+               a510_emit_event_write(cmd, CCU_RESOLVE, true);
+            }
+         }
+      }
+   }
+
+   a510_ib_pkt4(ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
+   a510_ib_push(ib, 0u);
+   a510_ib_pkt4(ib, REG_A5XX_RB_RESOLVE_CNTL_1, 2u);
+   a510_ib_push(ib, A5XX_RB_RESOLVE_CNTL_1_X(0u) | A5XX_RB_RESOLVE_CNTL_1_Y(0u));
+   a510_ib_push(ib, A5XX_RB_RESOLVE_CNTL_2_X(w - 1u) | A5XX_RB_RESOLVE_CNTL_2_Y(h - 1u));
+   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -556,7 +651,7 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_push(&cmd->ib, 0u);
 
       A510ComputeProgramDesc pdesc = {
-         .shader_iova = pipe->shader_bo.iova,
+         .shader_iova = pipe->shader_iova,
          .instrlen_blocks = v->instrlen,
          .constlen_vec4 = constlen_vec4,
          .max_full_reg = (info->max_reg < 0) ? 0xffu : (uint32_t)info->max_reg,
@@ -565,9 +660,14 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          .local_id_regid = local_id,
          .wgid_constid = wgid,
          .double_threadsize = info->double_threadsize,
-         .has_ssbo = v->has_ssbo || (pipe->layout && pipe->layout->num_ssbos > 0u),
+         .has_ssbo = v->has_ssbo || (pipe->layout && (pipe->layout->num_ssbos > 0u || pipe->layout->num_images > 0u)),
       };
       (void)a510_emit_compute_program(&cmd->ib, &pdesc);
+
+      if (cmd->device->border_color_bo.handle) {
+         a510_ib_pkt4(&cmd->ib, REG_A5XX_TPL1_TP_BORDER_COLOR_BASE_ADDR, 2u);
+         a510_ib_addr(&cmd->ib, cmd->device->border_color_bo.iova);
+      }
 
       /* Preload shader instructions into SP instruction cache (fd5_emit_shader SS4_DIRECT). */
       if (v->instrlen > 0u && v->instrlen <= 32u && v->bin) {
@@ -586,12 +686,71 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       cmd->compute_prog_dirty = false;
    }
 
-   /* fd5_emit_cs_state: TPL1_CS_TEX_COUNT + SB4_CS_SSBO BEFORE ST4_CONSTANTS (matches fd5_compute.c) */
+   /* Upload compute textures & samplers (SB4_CS_TEX) + TPL1_CS_TEX_COUNT */
+   struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
+   uint32_t cs_total_tex = pl ? pl->num_textures : 0u;
+   if (v->image_mapping.num_tex > cs_total_tex)
+      cs_total_tex = v->image_mapping.num_tex;
+   if (pl && (pl->num_textures > 0u || pl->num_samplers > 0u)) {
+      struct a510_image_view *views[A510_MAX_TEXTURES] = { 0 };
+      struct a510_sampler *samps[A510_MAX_SAMPLERS] = { 0 };
+      for (uint32_t s = 0u; s < pl->set_count; ++s) {
+         struct a510_descriptor_set *ds = cmd->sets[s];
+         if (!ds) continue;
+         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
+            int8_t ts = pl->tex_slot[s][b];
+            int8_t ss = pl->samp_slot[s][b];
+            if (ts >= 0 && ts < (int8_t)A510_MAX_TEXTURES)
+               views[ts] = ds->entries[b].image_view;
+            if (ss >= 0 && ss < (int8_t)A510_MAX_SAMPLERS)
+               samps[ss] = ds->entries[b].sampler;
+         }
+      }
+      if (pl->num_samplers > 0u) {
+         a510_ib_pkt7(&cmd->ib, CP_LOAD_STATE4, 3u + 4u * pl->num_samplers);
+         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
+                                CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_TEX) |
+                                CP_LOAD_STATE4_0_NUM_UNIT(pl->num_samplers));
+         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER));
+         a510_ib_push(&cmd->ib, 0u);
+         for (uint32_t i = 0u; i < pl->num_samplers; ++i) {
+            if (samps[i]) {
+               for (int k = 0; k < 4; ++k) a510_ib_push(&cmd->ib, samps[i]->texsamp[k]);
+            } else {
+               for (int k = 0; k < 4; ++k) a510_ib_push(&cmd->ib, 0u);
+            }
+         }
+      }
+      if (pl->num_textures > 0u) {
+         a510_ib_pkt7(&cmd->ib, CP_LOAD_STATE4, 3u + 12u * pl->num_textures);
+         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
+                                CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_TEX) |
+                                CP_LOAD_STATE4_0_NUM_UNIT(pl->num_textures));
+         a510_ib_push(&cmd->ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
+         a510_ib_push(&cmd->ib, 0u);
+         for (uint32_t i = 0u; i < pl->num_textures; ++i) {
+            struct a510_image_view *iv = views[i];
+            if (iv && iv->image) {
+               uint64_t iova = iv->image->iova + iv->offset;
+               a510_ib_push(&cmd->ib, iv->texconst[0]);
+               a510_ib_push(&cmd->ib, iv->texconst[1]);
+               a510_ib_push(&cmd->ib, iv->texconst[2]);
+               a510_ib_push(&cmd->ib, iv->texconst[3]);
+               a510_ib_push(&cmd->ib, (uint32_t)(iova & 0xFFFFFFFFull));
+               a510_ib_push(&cmd->ib, iv->texconst[5] | (uint32_t)((iova >> 32) & 0x1FFFFull));
+               for (int k = 6; k < 12; ++k) a510_ib_push(&cmd->ib, 0u);
+            } else {
+               for (int k = 0; k < 12; ++k) a510_ib_push(&cmd->ib, 0u);
+            }
+         }
+      }
+   }
    a510_ib_pkt4(&cmd->ib, A510_REG_TPL1_CS_TEX_COUNT, 1u);
-   a510_ib_push(&cmd->ib, 0u);
+   a510_ib_push(&cmd->ib, cs_total_tex);
 
    /* Upload SSBO descriptors (fd5_emit.c emit_ssbos: SB4_CS_SSBO ST4_CONSTANTS + ST4_UBO). */
-   struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
    uint64_t ubo_iova[A510_MAX_UBOS] = { 0 };
    uint64_t ubo_range[A510_MAX_UBOS] = { 0 };
    void *ubo_cpu[A510_MAX_UBOS] = { 0 };
@@ -722,6 +881,10 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
          cbuf[base + u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
       }
       if (base + pl->num_ubos * 2u > max_dw) max_dw = MIN2(base + pl->num_ubos * 2u, 1024u);
+   }
+
+   if (pl && pl->num_images > 0u) {
+      a510_emit_storage_images(cmd, pl, cmd->sets, v, SB4_CS_TEX, SB4_CS_SSBO, cbuf, &max_dw);
    }
 
    if (v->imm_state.count > 0u) {

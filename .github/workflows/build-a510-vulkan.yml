@@ -441,11 +441,11 @@ jobs:
           # 2. Build NativeAdrenoMetal.bundle executable (A510 plugin + UniXNU Metal frontend + metal2vulkan bridge)
           xcrun clang++ -target arm64-apple-ios17.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
             -Wno-deprecated-declarations -std=c++17 -fobjc-arc -bundle \
-            -DA510_HAVE_METAL_BRIDGE=1 -DNATIVE_METAL_BUILD_ID='"a510metal-stage3"' \
+            -DA510_HAVE_METAL_BRIDGE=1 -DNATIVE_METAL_BUILD_ID='"a510metal-stage3b"' \
             -I "$MESA/include" -I "$STAGE" -I ios-bundle -I "$AM" \
             -x objective-c++ ios-bundle/NativeAdrenoMetalPlugin.mm "$AM/NativeBridgeMetalFrontend.mm" \
             -x none "$BRIDGE_LIB" -Wl,-dead_strip \
-            -lobjc -framework Foundation -framework Metal -framework IOSurface \
+            -lobjc -framework CoreFoundation -framework Foundation -framework Metal -framework IOSurface \
             -o "$BUNDLE/NativeAdrenoMetal"
           strip -x "$BUNDLE/NativeAdrenoMetal"
 
@@ -521,6 +521,8 @@ jobs:
           for p in sorted(x for x in bundle.rglob('*') if x.is_file()):
               mode = 0o755 if p.name in ('NativeAdrenoMetal', 'libvulkan_freedreno.dylib') else 0o644
               files.append(('addons/NativeAdrenoMetal.bundle/' + p.relative_to(bundle).as_posix(), mode, p.read_bytes()))
+          # Phase 3B: publish NativeAdrenoMetalDevice to backboardd / QuartzCore!
+          files.append(('addons/NativeAdrenoMetal.publish', 0o644, b'backboardd\n'))
           files.append(('bin/adrenoprobed', 0o755, (stage / 'adrenoprobed').read_bytes()))
           for fname in ('org.a510metal.adrenoprobed.plist', 'com.apple.iomfb_fdr_loader.plist'):
               files.append(('daemons/' + fname, 0o644, (stage / fname).read_bytes()))

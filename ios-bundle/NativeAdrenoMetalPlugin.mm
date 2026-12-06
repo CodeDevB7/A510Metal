@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
+#import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -32,32 +34,211 @@ static void a510_resolve_bundle_sibling(const char *sibling, char *out, size_t o
     }
 }
 
-static bool a510_publish_requested(void) {
+static bool a510_publish_requested_for_process(const char *prog) {
     char path[512] = {};
+    FILE *f = NULL;
     Dl_info info = {};
-    if (!dladdr((const void *)&a510_publish_requested, &info) || !info.dli_fname) return false;
-    snprintf(path, sizeof(path), "%s", info.dli_fname);
-    char *bundle = strstr(path, "/NativeAdrenoMetal.bundle/");
-    if (!bundle) return false;
-    snprintf(bundle + 1, sizeof(path) - (size_t)(bundle + 1 - path), "NativeAdrenoMetal.publish");
-    return access(path, R_OK) == 0;
+    if (dladdr((const void *)&a510_publish_requested_for_process, &info) && info.dli_fname) {
+        snprintf(path, sizeof(path), "%s", info.dli_fname);
+        char *bundle = strstr(path, "/NativeAdrenoMetal.bundle/");
+        if (bundle) {
+            snprintf(bundle + 1, sizeof(path) - (size_t)(bundle + 1 - path), "NativeAdrenoMetal.publish");
+            f = fopen(path, "r");
+        }
+    }
+    if (!f) f = fopen("/private/var/ngpu/addons/NativeAdrenoMetal.publish", "r");
+    if (!f) return false;
+    char buf[256] = {};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    /* Empty file or "*" publishes for every process allowed by KMD;
+     * otherwise check if `prog` appears as a comma/whitespace-separated token. */
+    bool any_nonws = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (buf[i] != ' ' && buf[i] != '\t' && buf[i] != '\r' && buf[i] != '\n') {
+            any_nonws = true;
+            break;
+        }
+    }
+    if (!any_nonws) return true;
+    if (!prog || !prog[0]) return false;
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, ", \t\r\n", &save); tok; tok = strtok_r(NULL, ", \t\r\n", &save)) {
+        if (strcmp(tok, "*") == 0 || strcmp(tok, prog) == 0) return true;
+    }
+    return false;
+}
+
+static bool a510_open_marker_client(unsigned port, struct A510MarkerClient *mc) {
+    memset(mc, 0, sizeof(*mc));
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
+    if (!iokit) return false;
+    auto matching = (void *(*)(const char *))dlsym(iokit, "IOServiceMatching");
+    auto getService = (unsigned (*)(unsigned, void *))dlsym(iokit, "IOServiceGetMatchingService");
+    if (!port && matching && getService) {
+        port = getService(0, matching("IOAcceleratorES"));
+    }
+    mc->port = port;
+    mc->open_fn = (A510IOServiceOpenFn)dlsym(iokit, "IOServiceOpen");
+    mc->close_fn = (A510IOServiceCloseFn)dlsym(iokit, "IOServiceClose");
+    mc->call_fn = (A510IOCallStructFn)dlsym(iokit, "IOConnectCallStructMethod");
+    if (!mc->port || !mc->open_fn || !mc->call_fn) return false;
+    if (mc->open_fn(mc->port, mach_task_self(), 0x4147u, &mc->conn) != 0 || !mc->conn) {
+        mc->conn = 0;
+        return false;
+    }
+    uint32_t probe[2] = { 0x4E544E4Cu, 0xFFFFFFFFu };
+    for (uint32_t s = 0; s < 256u; ++s) {
+        if (mc->call_fn(mc->conn, s, probe, sizeof(probe), NULL, NULL) == 0) {
+            mc->selector = s;
+            return true;
+        }
+    }
+    if (mc->close_fn) mc->close_fn(mc->conn);
+    mc->conn = 0;
+    return false;
 }
 
 static void a510_make_cache_dir(char *out, size_t out_sz) {
-    out[0] = '\0';
-    if (!confstr(_CS_DARWIN_USER_CACHE_DIR, out, out_sz - 16u)) {
-        snprintf(out, out_sz, "/tmp/");
+    char cands[3][512] = {};
+    snprintf(cands[0], sizeof(cands[0]), "/private/var/mobile/Library/Caches/com.apple.metal/m2v");
+    if (confstr(_CS_DARWIN_USER_CACHE_DIR, cands[1], sizeof(cands[1]) - 32u)) {
+        size_t l = strlen(cands[1]);
+        if (l > 0 && cands[1][l - 1] != '/') strlcat(cands[1], "/", sizeof(cands[1]));
+        strlcat(cands[1], "com.apple.metal", sizeof(cands[1]));
+        mkdir(cands[1], 0700);
+        strlcat(cands[1], "/m2v", sizeof(cands[1]));
     }
-    size_t len = strlen(out);
-    if (len > 0 && out[len - 1] != '/') strlcat(out, "/", out_sz);
-    strlcat(out, "m2v", out_sz);
+    if (confstr(_CS_DARWIN_USER_TEMP_DIR, cands[2], sizeof(cands[2]) - 16u)) {
+        size_t l = strlen(cands[2]);
+        if (l > 0 && cands[2][l - 1] != '/') strlcat(cands[2], "/", sizeof(cands[2]));
+        strlcat(cands[2], "m2v", sizeof(cands[2]));
+    }
+    mkdir("/private/var/mobile/Library/Caches/com.apple.metal", 0755);
+    for (int i = 0; i < 3; ++i) {
+        if (!cands[i][0]) continue;
+        mkdir(cands[i], 0700);
+        if (access(cands[i], W_OK) == 0) {
+            snprintf(out, out_sz, "%s", cands[i]);
+            return;
+        }
+    }
+    snprintf(out, out_sz, "/tmp/m2v");
     mkdir(out, 0700);
 }
 
 #ifdef A510_HAVE_METAL_BRIDGE
 static struct A510MarkerClient g_m2v_mc;
+static struct A510MarkerClient g_pub_mc;
+
 static void a510_m2v_mark_cb(uint32_t value) {
     a510_mark(&g_m2v_mc, (uint16_t)(value & 0xFFFFu));
+}
+
+static void a510_pub_problem_cb(const char *problem) {
+    if (!problem || !problem[0] || !g_pub_mc.conn) return;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "P %.58s", problem);
+    a510_report_text(&g_pub_mc, msg);
+}
+
+static void a510_pub_missing_cb(const char *cls, const char *sel) {
+    static int reported = 0;
+    if (reported >= 4 || !g_pub_mc.conn) return;
+    reported++;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "MISS %.20s %.34s", cls ? cls : "?", sel ? sel : "?");
+    a510_report_text(&g_pub_mc, msg);
+}
+
+static void *a510_pub_monitor_thread(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 6; ++i) {
+        sleep(5);
+        if (!g_pub_mc.conn) break;
+        char st[256] = {};
+        if (native_bridge_metal_status(st, sizeof(st)) > 0 && st[0]) {
+            char row[64];
+            snprintf(row, sizeof(row), "S %.60s", st);
+            a510_report_text(&g_pub_mc, row);
+        }
+    }
+    return NULL;
+}
+
+static id a510_publish_device(unsigned port) {
+    static id g_device = nil;
+    static bool g_tried = false;
+    @synchronized([NativeAdrenoMetalDevice class]) {
+        if (g_tried) return g_device;
+        g_tried = true;
+
+        uint64_t registryID = 0;
+        if (void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL)) {
+            if (auto retain = (int (*)(unsigned))dlsym(iokit, "IOObjectRetain")) retain(port);
+            if (auto entryID = (int (*)(unsigned, uint64_t *))dlsym(iokit, "IORegistryEntryGetRegistryEntryID")) {
+                entryID(port, &registryID);
+            }
+        }
+
+        /* Force plain linear BGRA8 framebuffers & IOSurfaces (no Apple UBWC / RGhA compression)
+         * so Adreno 510 linear RB/TP and KenzoLegacyDisplay GOP scanout interoperate directly. */
+        setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
+        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
+        setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
+        setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
+        CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+        CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+
+        a510_open_marker_client(port, &g_pub_mc);
+        a510_mark(&g_pub_mc, 0x6800u);
+
+        char icd_path[512];
+        a510_resolve_bundle_sibling("libvulkan_freedreno.dylib", icd_path, sizeof(icd_path));
+        if (access(icd_path, R_OK) != 0) {
+            a510_mark(&g_pub_mc, 0x68f1u);
+            return nil;
+        }
+        a510_mark(&g_pub_mc, 0x6801u);
+
+        setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
+        char cache_dir[512];
+        a510_make_cache_dir(cache_dir, sizeof(cache_dir));
+
+        @try {
+            g_device = native_bridge_metal_open(icd_path, cache_dir, registryID, a510_pub_missing_cb);
+        } @catch (NSException *ex) {
+            g_device = nil;
+            a510_report_text(&g_pub_mc, ex.reason.UTF8String ?: "objc-exception");
+        }
+
+        if (!g_device) {
+            const char *err = nmb_last_error();
+            if (err && err[0]) {
+                char msg[64];
+                snprintf(msg, sizeof(msg), "E %.60s", err);
+                a510_report_text(&g_pub_mc, msg);
+            }
+            a510_mark(&g_pub_mc, 0x68f2u);
+            return nil;
+        }
+
+        a510_mark(&g_pub_mc, 0x6802u);
+        native_bridge_metal_problem_hook = a510_pub_problem_cb;
+
+        pthread_t mon;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&mon, &attr, a510_pub_monitor_thread, NULL) == 0) {
+            /* detached monitor logs periodic QuartzCore status to KenzoGpuKmd */
+        }
+        pthread_attr_destroy(&attr);
+
+        a510_mark(&g_pub_mc, 0x6803u);
+        return g_device;
+    }
 }
 #endif
 
@@ -84,21 +265,7 @@ static void *a510_smoke_thread(void *varg) {
 
 #ifdef A510_HAVE_METAL_BRIDGE
     if (vk_rc == 0 && iokit) {
-        memset(&g_m2v_mc, 0, sizeof(g_m2v_mc));
-        g_m2v_mc.port = port;
-        g_m2v_mc.open_fn = (A510IOServiceOpenFn)dlsym(iokit, "IOServiceOpen");
-        g_m2v_mc.close_fn = (A510IOServiceCloseFn)dlsym(iokit, "IOServiceClose");
-        g_m2v_mc.call_fn = (A510IOCallStructFn)dlsym(iokit, "IOConnectCallStructMethod");
-        if (g_m2v_mc.open_fn && g_m2v_mc.call_fn &&
-            g_m2v_mc.open_fn(port, mach_task_self(), 0x4147u, &g_m2v_mc.conn) == 0 && g_m2v_mc.conn) {
-            uint32_t probe[2] = { 0x4E544E4Cu, 0xFFFFFFFFu };
-            for (uint32_t s = 0; s < 256u; ++s) {
-                if (g_m2v_mc.call_fn(g_m2v_mc.conn, s, probe, sizeof(probe), NULL, NULL) == 0) {
-                    g_m2v_mc.selector = s;
-                    break;
-                }
-            }
-        }
+        a510_open_marker_client(port, &g_m2v_mc);
 
         setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
         char cache_dir[512];
@@ -128,10 +295,6 @@ static void *a510_smoke_thread(void *varg) {
             }
             a510_mark(&g_m2v_mc, err_mark);
         } else {
-            /* Encode hardware primitive pass mask + exact mismatch buckets into yD<S><C><RI>:
-             * S: bit3=m2m, bit2=ldgb, bit1=ubo, bit0=vs_ssbo
-             * C: 0=ok, 1=<500, 2=999(all0), 3=1000, 4=other
-             * RI: (r_cat<<2)|i_cat where 0=ok, 1=quad_only(16/1024), 2=clear_only(48/3072), 3=all */
             uint16_t s_nib = (uint16_t)(g_a510_smoke_diag_mask & 0xFu);
             uint16_t c_nib = (st.compute_bad == 0u) ? 0u :
                              (st.compute_bad == 999u) ? 2u :
@@ -164,21 +327,15 @@ static void *a510_smoke_thread(void *varg) {
     self = [super init];
     if (!self || !port) return nil;
 
+    const char *prog = getprogname();
 #ifdef A510_HAVE_METAL_BRIDGE
-    if (a510_publish_requested()) {
-        setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
-        char icd_path[512];
-        char cache_dir[512];
-        a510_resolve_bundle_sibling("libvulkan_freedreno.dylib", icd_path, sizeof(icd_path));
-        a510_make_cache_dir(cache_dir, sizeof(cache_dir));
-        id dev = native_bridge_metal_open(icd_path, cache_dir, 0, NULL);
-        if (dev) return dev;
+    if (a510_publish_requested_for_process(prog)) {
+        return a510_publish_device(port);
     }
 #endif
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *prog = getprogname();
         if (!prog || (strcmp(prog, "backboardd") != 0 && strcmp(prog, "adrenoprobed") != 0)) {
             return;
         }

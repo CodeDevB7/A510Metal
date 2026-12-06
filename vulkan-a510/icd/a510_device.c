@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "util/half_float.h"
 #include "util/os_time.h"
 #include "vulkan/vk_icd.h"
 #include "vk_alloc.h"
@@ -617,6 +618,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
 
    dev->pdev = pdev;
    simple_mtx_init(&dev->submit_mtx, mtx_plain);
+   simple_mtx_init(&dev->shader_arena_mtx, mtx_plain);
 
    struct vk_device_dispatch_table dispatch_table;
    vk_device_dispatch_table_from_entrypoints(&dispatch_table, &a510_device_entrypoints, true);
@@ -665,10 +667,101 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
       ir3_compiler_destroy(dev->compiler);
       a510_knl_darwin_close(dev->darwin_conn);
       vk_device_finish(&dev->vk);
+      simple_mtx_destroy(&dev->shader_arena_mtx);
       simple_mtx_destroy(&dev->submit_mtx);
       vk_free2(&pdev->instance->vk.alloc, pAllocator, dev);
       return vk_error(pdev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    }
+
+   /* Allocate & populate 4 KiB border color BO (6 standard Vulkan border colors x 0x80B,
+    * matching Mesa fd5_emit.c struct bcolor_entry layout bit-for-bit). */
+   if (a510_knl_bo_alloc(&dev->knl, 4096ull, 12u, false, &dev->border_color_bo) == 0 &&
+       a510_knl_bo_cpu_map(&dev->knl, &dev->border_color_bo) == 0) {
+      struct __attribute__((packed)) a510_bcolor_entry {
+         uint32_t fp32[4];
+         uint16_t ui16[4];
+         int16_t  si16[4];
+         uint16_t fp16[4];
+         uint16_t rgb565;
+         uint16_t rgb5a1;
+         uint16_t rgba4;
+         uint8_t  pad0[2];
+         uint8_t  ui8[4];
+         int8_t   si8[4];
+         uint32_t rgb10a2;
+         uint32_t z24;
+         uint16_t srgb[4];
+         uint8_t  pad1[56];
+      };
+      STATIC_ASSERT(sizeof(struct a510_bcolor_entry) == 0x80u);
+      memset(dev->border_color_bo.cpu_ptr, 0, 4096u);
+      struct a510_bcolor_entry *tbl = (struct a510_bcolor_entry *)dev->border_color_bo.cpu_ptr;
+      /* 0: FLOAT_TRANSPARENT_BLACK, 1: INT_TRANSPARENT_BLACK -> all zeroes */
+      const float presets[6][4] = {
+         { 0.0f, 0.0f, 0.0f, 0.0f }, /* 0: FLOAT_TRANSPARENT_BLACK */
+         { 0.0f, 0.0f, 0.0f, 0.0f }, /* 1: INT_TRANSPARENT_BLACK */
+         { 0.0f, 0.0f, 0.0f, 1.0f }, /* 2: FLOAT_OPAQUE_BLACK */
+         { 0.0f, 0.0f, 0.0f, 1.0f }, /* 3: INT_OPAQUE_BLACK */
+         { 1.0f, 1.0f, 1.0f, 1.0f }, /* 4: FLOAT_OPAQUE_WHITE */
+         { 1.0f, 1.0f, 1.0f, 1.0f }, /* 5: INT_OPAQUE_WHITE */
+      };
+      for (int idx = 0; idx < 6; ++idx) {
+         struct a510_bcolor_entry *e = &tbl[idx];
+         bool is_int = (idx == 1 || idx == 3 || idx == 5);
+         for (int c = 0; c < 4; ++c) {
+            float f = presets[idx][c];
+            if (is_int) {
+               uint32_t iv = (f > 0.5f) ? 1u : 0u;
+               e->fp32[c] = iv;
+               e->fp16[c] = (uint16_t)iv;
+               e->ui16[c] = (uint16_t)iv;
+               e->si16[c] = (int16_t)iv;
+               e->ui8[c] = (uint8_t)iv;
+               e->si8[c] = (int8_t)iv;
+            } else {
+               uint32_t bits = 0u;
+               memcpy(&bits, &f, 4u);
+               uint16_t h = _mesa_float_to_half(f);
+               e->fp32[c] = bits;
+               e->fp16[c] = h;
+               e->srgb[c] = h;
+               e->ui16[c] = (uint16_t)(f * 65535.0f + 0.5f);
+               e->si16[c] = (int16_t)(f * 32767.0f + 0.5f);
+               e->ui8[c] = (uint8_t)(f * 255.0f + 0.5f);
+               e->si8[c] = (int8_t)(f * 127.0f + 0.5f);
+            }
+         }
+         if (!is_int) {
+            e->rgb565 = (presets[idx][0] > 0.5f ? 0x001fu : 0u) |
+                        (presets[idx][1] > 0.5f ? 0x07e0u : 0u) |
+                        (presets[idx][2] > 0.5f ? 0xf800u : 0u);
+            e->rgb5a1 = (presets[idx][0] > 0.5f ? 0x001fu : 0u) |
+                        (presets[idx][1] > 0.5f ? 0x03e0u : 0u) |
+                        (presets[idx][2] > 0.5f ? 0x7c00u : 0u) |
+                        (presets[idx][3] > 0.5f ? 0x8000u : 0u);
+            e->rgba4 = (presets[idx][0] > 0.5f ? 0x000fu : 0u) |
+                       (presets[idx][1] > 0.5f ? 0x00f0u : 0u) |
+                       (presets[idx][2] > 0.5f ? 0x0f00u : 0u) |
+                       (presets[idx][3] > 0.5f ? 0xf000u : 0u);
+            e->rgb10a2 = (presets[idx][0] > 0.5f ? 0x000003ffu : 0u) |
+                         (presets[idx][1] > 0.5f ? 0x000ffc00u : 0u) |
+                         (presets[idx][2] > 0.5f ? 0x3ff00000u : 0u) |
+                         (presets[idx][3] > 0.5f ? 0xc0000000u : 0u);
+            e->z24 = (presets[idx][0] > 0.5f) ? 0x00ffffffu : 0u;
+         }
+      }
+      __sync_synchronize();
+   }
+
+   /* Allocate 4 MiB shared shader binary arena (suballocates hundreds of QuartzCore
+    * shaders inside 1 KMD BO, avoiding KMD per-client BO cap exhaustion). */
+   if (a510_knl_bo_alloc(&dev->knl, A510_SHADER_ARENA_BYTES, 12u, false, &dev->shader_arena_bo) == 0) {
+      if (a510_knl_bo_cpu_map(&dev->knl, &dev->shader_arena_bo) != 0) {
+         (void)a510_knl_bo_free(&dev->knl, &dev->shader_arena_bo);
+         memset(&dev->shader_arena_bo, 0, sizeof(dev->shader_arena_bo));
+      }
+   }
+   dev->shader_arena_off = 0ull;
 
    struct a510_queue *q = vk_zalloc(&dev->vk.alloc, sizeof(*q), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!q) {
@@ -716,6 +809,10 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       vk_queue_finish(&dev->queue->vk);
       vk_free(&dev->vk.alloc, dev->queue);
    }
+   if (dev->shader_arena_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &dev->shader_arena_bo);
+   if (dev->border_color_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &dev->border_color_bo);
    if (dev->event_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &dev->event_bo);
    if (dev->compiler)
@@ -723,8 +820,43 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (dev->darwin_conn)
       a510_knl_darwin_close(dev->darwin_conn);
    vk_device_finish(&dev->vk);
+   simple_mtx_destroy(&dev->shader_arena_mtx);
    simple_mtx_destroy(&dev->submit_mtx);
    vk_free2(&dev->pdev->instance->vk.alloc, pAllocator, dev);
+}
+
+uint64_t
+a510_alloc_shader_binary(struct a510_device *dev, const void *bin,
+                         uint32_t size, A510KnlBo *fallback_bo)
+{
+   memset(fallback_bo, 0, sizeof(*fallback_bo));
+   if (!bin || size == 0u)
+      return 0ull;
+
+   uint64_t aligned_sz = align64((uint64_t)size, 128ull);
+   if (dev->shader_arena_bo.handle && dev->shader_arena_bo.cpu_ptr) {
+      simple_mtx_lock(&dev->shader_arena_mtx);
+      if (dev->shader_arena_off + aligned_sz <= A510_SHADER_ARENA_BYTES) {
+         uint64_t off = dev->shader_arena_off;
+         dev->shader_arena_off += aligned_sz;
+         simple_mtx_unlock(&dev->shader_arena_mtx);
+         memcpy((uint8_t *)dev->shader_arena_bo.cpu_ptr + off, bin, size);
+         __sync_synchronize();
+         return dev->shader_arena_bo.iova + off;
+      }
+      simple_mtx_unlock(&dev->shader_arena_mtx);
+   }
+
+   uint64_t bo_bytes = align64((uint64_t)size, 4096ull);
+   if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, fallback_bo) != 0 ||
+       a510_knl_bo_cpu_map(&dev->knl, fallback_bo) != 0) {
+      (void)a510_knl_bo_free(&dev->knl, fallback_bo);
+      memset(fallback_bo, 0, sizeof(*fallback_bo));
+      return 0ull;
+   }
+   memcpy(fallback_bo->cpu_ptr, bin, size);
+   __sync_synchronize();
+   return fallback_bo->iova;
 }
 
 /* ---------- Device Memory & Host Import ---------- */

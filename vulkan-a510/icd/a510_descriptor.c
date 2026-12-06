@@ -84,6 +84,7 @@ a510_CreatePipelineLayout(VkDevice _device,
    memset(pl->ubo_slot, -1, sizeof(pl->ubo_slot));
    memset(pl->tex_slot, -1, sizeof(pl->tex_slot));
    memset(pl->samp_slot, -1, sizeof(pl->samp_slot));
+   memset(pl->image_slot, -1, sizeof(pl->image_slot));
 
    pl->set_count = MIN2(pCreateInfo->setLayoutCount, A510_MAX_SETS);
    for (uint32_t s = 0u; s < pl->set_count; ++s) {
@@ -110,10 +111,12 @@ a510_CreatePipelineLayout(VkDevice _device,
             if (pl->num_samplers < A510_MAX_SAMPLERS)
                pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);
          } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-                    dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
                     dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
             if (pl->num_textures < A510_MAX_TEXTURES)
                pl->tex_slot[s][b] = (int8_t)(pl->num_textures++);
+         } else if (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+            if (pl->num_images < A510_MAX_IMAGES)
+               pl->image_slot[s][b] = (int8_t)(pl->num_images++);
          } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLER) {
             if (pl->num_samplers < A510_MAX_SAMPLERS)
                pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);

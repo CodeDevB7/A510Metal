@@ -56,6 +56,7 @@
 #define A510_MAX_UBOS               16u
 #define A510_MAX_TEXTURES           16u
 #define A510_MAX_SAMPLERS           16u
+#define A510_MAX_IMAGES             8u
 #define A510_MAX_VERTEX_BINDINGS    16u
 #define A510_MAX_VERTEX_ATTRIBS     16u
 #define A510_MAX_COLOR_ATTACHMENTS  8u
@@ -63,9 +64,11 @@
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
 #define A510_CMD_BO_BYTES           (512u * 1024u) /* 512 KiB per command IB */
+#define A510_SHADER_ARENA_BYTES     (4u * 1024u * 1024u) /* 4 MiB shared shader BO */
 
 struct a510_image_view;
 struct a510_sampler;
+struct nir_shader;
 
 struct a510_format_info {
    enum a5xx_color_fmt rb_fmt;
@@ -109,7 +112,11 @@ struct a510_device {
    struct ir3_compiler *compiler;
    A510DarwinConn *darwin_conn;
    A510KnlDevice knl;
-   A510KnlBo event_bo; /* 4 KiB scratch BO for CP_EVENT_WRITE timestamps */
+   A510KnlBo event_bo;        /* 4 KiB scratch BO for CP_EVENT_WRITE timestamps */
+   A510KnlBo border_color_bo; /* 4 KiB standard Vulkan border color table (6 x 0x80B) */
+   A510KnlBo shader_arena_bo; /* 4 MiB shared shader binary pool (avoids KMD BO exhaustion) */
+   uint64_t shader_arena_off;
+   simple_mtx_t shader_arena_mtx;
    simple_mtx_t submit_mtx;
    uint64_t last_submitted_fence;
 };
@@ -240,10 +247,12 @@ struct a510_pipeline_layout {
    int8_t ubo_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    int8_t tex_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    int8_t samp_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
+   int8_t image_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    uint32_t num_ssbos;
    uint32_t num_ubos;
    uint32_t num_textures;
    uint32_t num_samplers;
+   uint32_t num_images;
 };
 
 struct a510_descriptor_entry {
@@ -291,6 +300,7 @@ struct a510_pipeline {
    struct ir3_shader *shader;
    struct ir3_shader_variant *variant;
    A510KnlBo shader_bo;
+   uint64_t shader_iova;
    uint32_t local_size[3];
    uint32_t push_const_base_vec4;
    uint32_t push_const_dwords;
@@ -299,11 +309,13 @@ struct a510_pipeline {
    struct ir3_shader *vs_shader;
    struct ir3_shader_variant *vs_variant;
    A510KnlBo vs_bo;
+   uint64_t vs_iova;
    uint32_t vs_push_dwords;
 
    struct ir3_shader *fs_shader;
    struct ir3_shader_variant *fs_variant;
    A510KnlBo fs_bo;
+   uint64_t fs_iova;
    uint32_t fs_push_dwords;
 
    /* Vertex input */
@@ -425,10 +437,30 @@ extern const struct vk_command_buffer_ops a510_cmd_buffer_ops;
 
 VkResult a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit);
 struct a510_format_info a510_get_format_info(VkFormat format);
+uint64_t a510_alloc_shader_binary(struct a510_device *dev, const void *bin,
+                                  uint32_t size, A510KnlBo *fallback_bo);
+void a510_pack_clear_color(const struct a510_format_info *fi, const VkClearColorValue *c,
+                           uint32_t out_dw[4]);
 void a510_emit_mem_fill(A510IbWriter *ib, uint64_t iova, uint64_t bytes, uint32_t pattern);
+void a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd, uint64_t src_iova,
+                              uint64_t dst_iova, uint64_t bytes);
+void a510_emit_hw_clear_rect(struct a510_cmd_buffer *cmd,
+                             enum a5xx_color_fmt rb_fmt, enum a3xx_color_swap swap, bool srgb,
+                             uint64_t iova, uint32_t pitch, uint32_t array_pitch,
+                             uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2,
+                             const uint32_t clear_dw[4]);
 void a510_emit_event_write(struct a510_cmd_buffer *cmd, enum vgt_event_type evt, bool timestamp);
 void a510_emit_uche_invalidate(A510IbWriter *ib);
 void a510_emit_restore_state(struct a510_cmd_buffer *cmd);
+void a510_emit_storage_images(struct a510_cmd_buffer *cmd,
+                              const struct a510_pipeline_layout *pl,
+                              struct a510_descriptor_set *const *sets,
+                              const struct ir3_shader_variant *v,
+                              enum a4xx_state_block sb_tex,
+                              enum a4xx_state_block sb_ssbo,
+                              uint32_t *cbuf, uint32_t *max_dw);
+void a510_lower_shader_tex_and_images(struct nir_shader *nir,
+                                      const struct a510_pipeline_layout *pl);
 
 /* Inline PM4 helpers */
 static inline bool a510_ib_push(A510IbWriter *w, uint32_t dword) {
