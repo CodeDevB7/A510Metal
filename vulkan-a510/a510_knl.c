@@ -255,3 +255,16 @@ int a510_knl_get_timestamp(A510KnlDevice *dev, uint64_t *out_ticks) {
     if (rc == 0) *out_ticks = rep.ticks;
     return rc;
 }
+
+int a510_knl_note(A510KnlDevice *dev, uint32_t kind, const uint32_t *words, uint32_t count) {
+    if (!dev || count > NativeAdrenoNoteWords) return -1;
+    struct NativeAdrenoAbiNote req;
+    memset(&req, 0, sizeof(req));
+    req.kind = kind;
+    req.count = count;
+    if (count > 0u && words) {
+        memcpy(req.words, words, (size_t)count * sizeof(uint32_t));
+    }
+    return dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodNote,
+                                      &req, sizeof(req), NULL, 0u);
+}

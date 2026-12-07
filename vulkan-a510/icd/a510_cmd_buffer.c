@@ -65,6 +65,8 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->in_render_pass = false;
    cmd->render_pass = NULL;
    cmd->framebuffer = NULL;
+   cmd->dirty_import_count = 0u;
+   cmd->dirty_import_overflow = false;
 }
 
 static VkResult
@@ -181,6 +183,12 @@ a510_CmdExecuteCommands(VkCommandBuffer commandBuffer,
          continue;
       for (uint32_t w = 0u; w < sec->ib.count; ++w)
          a510_ib_push(&primary->ib, sec->ib.words[w]);
+      if (sec->dirty_import_overflow) {
+         primary->dirty_import_overflow = true;
+      } else {
+         for (uint32_t d = 0u; d < sec->dirty_import_count; ++d)
+            a510_cmd_mark_written_handle(primary, sec->dirty_imports[d]);
+      }
    }
 }
 
@@ -195,6 +203,7 @@ a510_CmdFillBuffer(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, buf, dstBuffer);
+   a510_cmd_mark_written_mem(cmd, buf->mem);
 
    uint64_t bytes = vk_buffer_range(&buf->vk, dstOffset, size);
    uint64_t addr = buf->iova + dstOffset;
@@ -232,6 +241,7 @@ a510_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, src, pCopyBufferInfo->srcBuffer);
    VK_FROM_HANDLE(a510_buffer, dst, pCopyBufferInfo->dstBuffer);
+   a510_cmd_mark_written_mem(cmd, dst->mem);
 
    for (uint32_t r = 0u; r < pCopyBufferInfo->regionCount; ++r) {
       const VkBufferCopy2 *reg = &pCopyBufferInfo->pRegions[r];
@@ -348,6 +358,7 @@ a510_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, buf, dstBuffer);
+   a510_cmd_mark_written_mem(cmd, buf->mem);
    const uint32_t *src = (const uint32_t *)pData;
    uint64_t dwords = dataSize / 4u;
    uint64_t addr = buf->iova + dstOffset;
@@ -792,6 +803,8 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
                uint32_t dyn = cmd->compute_dyn_offsets[s][b];
                const struct a510_descriptor_entry *e = &ds->entries[b];
+               if (e->buffer)
+                  a510_cmd_mark_written_mem(cmd, e->buffer->mem);
                ssbo_iova[slot] = e->iova + dyn;
                /* Vulkan spec: dynamic offset shifts the window; explicit range is NOT reduced by dyn! */
                uint64_t rng = e->whole_size
@@ -993,6 +1006,9 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
 
    A510KnlIbSlice slices[NativeAdrenoAbiMaxBuffers];
    size_t slice_count = 0u;
+   uint64_t dirty_handles[15];
+   uint32_t dirty_count = 0u;
+   bool dirty_overflow = false;
    for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
       struct a510_cmd_buffer *cmd =
          container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
@@ -1002,11 +1018,37 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
          slices[slice_count].size_bytes = cmd->ib.count * 4u;
          slice_count++;
       }
+      if (cmd->dirty_import_overflow) {
+         dirty_overflow = true;
+      } else if (!dirty_overflow) {
+         for (uint32_t d = 0u; d < cmd->dirty_import_count; ++d) {
+            uint64_t h = cmd->dirty_imports[d];
+            bool dup = false;
+            for (uint32_t k = 0u; k < dirty_count; ++k) {
+               if (dirty_handles[k] == h) { dup = true; break; }
+            }
+            if (!dup) {
+               if (dirty_count < 15u) dirty_handles[dirty_count++] = h;
+               else dirty_overflow = true;
+            }
+         }
+      }
    }
 
    uint64_t fence = 0u;
    if (slice_count > 0u) {
       simple_mtx_lock(&dev->submit_mtx);
+      if (dirty_overflow) {
+         uint32_t all_mark = 0xFFFFFFFFu;
+         (void)a510_knl_note(&dev->knl, 0xA5100001u, &all_mark, 1u);
+      } else {
+         uint32_t words[NativeAdrenoNoteWords];
+         for (uint32_t k = 0u; k < dirty_count; ++k) {
+            words[k * 2u + 0u] = (uint32_t)(dirty_handles[k] & 0xFFFFFFFFull);
+            words[k * 2u + 1u] = (uint32_t)(dirty_handles[k] >> 32);
+         }
+         (void)a510_knl_note(&dev->knl, 0xA5100001u, words, dirty_count * 2u);
+      }
       int rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
       if (rc == 0 && fence > dev->last_submitted_fence)
          dev->last_submitted_fence = fence;

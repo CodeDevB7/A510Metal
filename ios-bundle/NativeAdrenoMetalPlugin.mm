@@ -164,14 +164,18 @@ static void a510_pub_missing_cb(const char *cls, const char *sel) {
 
 static void *a510_pub_monitor_thread(void *arg) {
     (void)arg;
-    for (int i = 0; i < 6; ++i) {
+    char prev[64] = {};
+    for (int i = 0; i < 24; ++i) {
         sleep(5);
         if (!g_pub_mc.conn) break;
         char st[256] = {};
         if (native_bridge_metal_status(st, sizeof(st)) > 0 && st[0]) {
             char row[64];
             snprintf(row, sizeof(row), "S %.60s", st);
-            a510_report_text(&g_pub_mc, row);
+            if (strcmp(row, prev) != 0) {
+                a510_report_text(&g_pub_mc, row);
+                memcpy(prev, row, sizeof(prev));
+            }
         }
     }
     return NULL;

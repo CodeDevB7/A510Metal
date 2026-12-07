@@ -63,7 +63,7 @@
 #define A510_MAX_RP_ATTACHMENTS     10u
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
-#define A510_CMD_BO_BYTES           (512u * 1024u) /* 512 KiB per command IB */
+#define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB (O(1) fast clears/blits) */
 #define A510_SHADER_ARENA_BYTES     (1u * 1024u * 1024u) /* 1 MiB shared shader BO */
 
 struct a510_image_view;
@@ -393,6 +393,11 @@ struct a510_cmd_buffer {
    struct a510_render_pass *render_pass;
    struct a510_framebuffer *framebuffer;
    VkRect2D render_area;
+
+   /* Imported host BOs written by this command buffer (for selective KMD bounce writeback) */
+   uint64_t dirty_imports[15];
+   uint32_t dirty_import_count;
+   bool dirty_import_overflow;
 };
 
 struct a510_query_pool {
@@ -482,6 +487,24 @@ static inline bool a510_ib_pkt7(A510IbWriter *w, uint32_t opcode, uint32_t count
 static inline bool a510_ib_addr(A510IbWriter *w, uint64_t addr) {
    return a510_ib_push(w, (uint32_t)(addr & 0xFFFFFFFFull)) &&
           a510_ib_push(w, (uint32_t)(addr >> 32));
+}
+
+static inline void a510_cmd_mark_written_handle(struct a510_cmd_buffer *cmd, uint64_t handle) {
+   if (!cmd || handle == 0ull || cmd->dirty_import_overflow) return;
+   for (uint32_t i = 0u; i < cmd->dirty_import_count; ++i) {
+      if (cmd->dirty_imports[i] == handle) return;
+   }
+   if (cmd->dirty_import_count < 15u) {
+      cmd->dirty_imports[cmd->dirty_import_count++] = handle;
+   } else {
+      cmd->dirty_import_overflow = true;
+   }
+}
+
+static inline void a510_cmd_mark_written_mem(struct a510_cmd_buffer *cmd,
+                                             const struct a510_device_memory *mem) {
+   if (mem && mem->imported && mem->bo.handle)
+      a510_cmd_mark_written_handle(cmd, mem->bo.handle);
 }
 
 #endif

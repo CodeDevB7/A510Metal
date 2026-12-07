@@ -329,7 +329,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
       .subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
       .subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT,
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
-      .maxMemoryAllocationSize = 16u * 1024u * 1024u,
+      .maxMemoryAllocationSize = 32u * 1024u * 1024u,
       .provokingVertexModePerPipeline = true,
    };
    snprintf(props.deviceName, sizeof(props.deviceName), "Qualcomm Adreno 510 (A510Metal)");
@@ -356,7 +356,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
    pdev->vk.supported_sync_types = pdev->sync_types;
 
    pdev->mem_props.memoryHeapCount = 1u;
-   pdev->mem_props.memoryHeaps[0].size = 72ull * 1024ull * 1024ull;
+   pdev->mem_props.memoryHeaps[0].size = 224ull * 1024ull * 1024ull;
    pdev->mem_props.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
    pdev->mem_props.memoryTypeCount = 1u;
    pdev->mem_props.memoryTypes[0].heapIndex = 0u;

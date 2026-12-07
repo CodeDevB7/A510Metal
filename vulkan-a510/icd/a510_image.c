@@ -728,6 +728,7 @@ a510_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, buf, pInfo->srcBuffer);
    VK_FROM_HANDLE(a510_image, img, pInfo->dstImage);
+   a510_cmd_mark_written_mem(cmd, img->mem);
 
    for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
       const VkBufferImageCopy2 *reg = &pInfo->pRegions[r];
@@ -769,6 +770,7 @@ a510_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_image, img, pInfo->srcImage);
    VK_FROM_HANDLE(a510_buffer, buf, pInfo->dstBuffer);
+   a510_cmd_mark_written_mem(cmd, buf->mem);
 
    for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
       const VkBufferImageCopy2 *reg = &pInfo->pRegions[r];
@@ -809,6 +811,7 @@ a510_CmdCopyImage2(VkCommandBuffer commandBuffer, const VkCopyImageInfo2 *pInfo)
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_image, src, pInfo->srcImage);
    VK_FROM_HANDLE(a510_image, dst, pInfo->dstImage);
+   a510_cmd_mark_written_mem(cmd, dst->mem);
 
    for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
       const VkImageCopy2 *reg = &pInfo->pRegions[r];
@@ -840,6 +843,7 @@ a510_CmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2 *pInfo)
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_image, src, pInfo->srcImage);
    VK_FROM_HANDLE(a510_image, dst, pInfo->dstImage);
+   a510_cmd_mark_written_mem(cmd, dst->mem);
 
    for (uint32_t r = 0u; r < pInfo->regionCount; ++r) {
       const VkImageBlit2 *reg = &pInfo->pRegions[r];
@@ -1060,6 +1064,7 @@ a510_CmdClearColorImage(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_image, img, _image);
    (void)imageLayout;
+   a510_cmd_mark_written_mem(cmd, img->mem);
 
    uint32_t clear_dw[4] = { 0 };
    a510_pack_clear_color(&img->fmt, pColor, clear_dw);
@@ -1099,6 +1104,7 @@ a510_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_image, img, _image);
    (void)imageLayout;
+   a510_cmd_mark_written_mem(cmd, img->mem);
 
    uint32_t clear_dw[4] = { 0 };
    enum a5xx_color_fmt clr_fmt = RB5_R32_UINT;

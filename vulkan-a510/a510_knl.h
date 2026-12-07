@@ -75,6 +75,7 @@ int a510_knl_submit_ib(A510KnlDevice *dev,
                        uint64_t *out_fence);
 int a510_knl_wait_fence(A510KnlDevice *dev, uint64_t fence, uint64_t timeout_ns);
 int a510_knl_get_timestamp(A510KnlDevice *dev, uint64_t *out_ticks);
+int a510_knl_note(A510KnlDevice *dev, uint32_t kind, const uint32_t *words, uint32_t count);
 
 #ifdef __cplusplus
 }

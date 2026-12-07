@@ -960,6 +960,22 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    cmd->render_area = pRenderPassBegin->renderArea;
    cmd->gfx_prog_dirty = true;
 
+   /* Mark any imported host attachment BOs (e.g., IOSurface render targets) dirty for KMD writeback. */
+   if (rp && fb) {
+      for (uint32_t c = 0u; c < rp->color_count; ++c) {
+         uint32_t att = rp->color_attachments[c];
+         if (att != VK_ATTACHMENT_UNUSED && att < fb->attachment_count &&
+             fb->attachments[att] && fb->attachments[att]->image) {
+            a510_cmd_mark_written_mem(cmd, fb->attachments[att]->image->mem);
+         }
+      }
+      if (rp->depth_attachment != VK_ATTACHMENT_UNUSED &&
+          rp->depth_attachment < fb->attachment_count &&
+          fb->attachments[rp->depth_attachment] && fb->attachments[rp->depth_attachment]->image) {
+         a510_cmd_mark_written_mem(cmd, fb->attachments[rp->depth_attachment]->image->mem);
+      }
+   }
+
    /* 1. Emit fd5_emit_sysmem_prep (BYPASS mode direct to linear DRAM attachments). */
    a510_emit_restore_state(cmd);
    a510_emit_event_write(cmd, LRZ_FLUSH_INVALIDATE, false);
@@ -1770,6 +1786,7 @@ a510_emit_storage_images(struct a510_cmd_buffer *cmd,
       struct a510_image_view *iv = imgs[idx];
       if (!iv || !iv->image)
          continue;
+      a510_cmd_mark_written_mem(cmd, iv->image->mem);
       uint64_t iova = iv->image->iova + iv->offset;
       uint32_t depth = (iv->view_type == VK_IMAGE_VIEW_TYPE_3D)
                           ? MAX2(iv->image->extent.depth >> iv->range.baseMipLevel, 1u)
@@ -1965,6 +1982,8 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
                const struct a510_descriptor_entry *e = &ds->entries[b];
+               if (e->buffer)
+                  a510_cmd_mark_written_mem(cmd, e->buffer->mem);
                ssbo_iova[slot] = e->iova + dyn;
                /* Vulkan spec: dynamic offset shifts window; explicit range is NOT reduced by dyn! */
                uint64_t rng = e->whole_size
