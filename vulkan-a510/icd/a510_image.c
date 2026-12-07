@@ -548,6 +548,8 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
                        uint32_t dx1, uint32_t dy1, uint32_t dx2, uint32_t dy2,
                        bool linear_filter)
 {
+   if (!a510_cmd_ensure_space(cmd, 128u))
+      return;
    A510IbWriter *ib = &cmd->ib;
    bool is_scale = ((sx2 - sx1) != (dx2 - dx1)) || ((sy2 - sy1) != (dy2 - dy1));
 
@@ -626,7 +628,7 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
                          uint64_t dst_iova,
                          uint64_t bytes)
 {
-   if (bytes == 0ull)
+   if (bytes == 0ull || !a510_cmd_ensure_space(cmd, 128u))
       return;
    A510IbWriter *ib = &cmd->ib;
    /* Exact Mesa fd5_blitter.c emit_blit_buffer: copy up to (16 KiB - 64 B) per 2D blit
@@ -657,6 +659,9 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0x00000181u);
 
    for (uint64_t off = 0ull; off < bytes; off += max_chunk) {
+      if (!a510_cmd_ensure_space(cmd, 64u))
+         return;
+      ib = &cmd->ib;
       uint64_t sbase = (src_iova + off) & ~0x3full;
       uint64_t dbase = (dst_iova + off) & ~0x3full;
       uint32_t w = (uint32_t)MIN2(bytes - off, max_chunk);
@@ -714,6 +719,9 @@ a510_emit_row_copy_m2m(struct a510_cmd_buffer *cmd, uint64_t src_addr, uint64_t 
    A510IbWriter *ib = &cmd->ib;
    uint32_t dwords = row_bytes / 4u;
    for (uint32_t i = 0u; i < dwords; ++i) {
+      if (!a510_cmd_ensure_space(cmd, 8u))
+         return;
+      ib = &cmd->ib;
       a510_ib_pkt7(ib, CP_MEM_TO_MEM, 5u);
       a510_ib_push(ib, 0u);
       a510_ib_addr(ib, dst_addr + (uint64_t)i * 4u);
@@ -1007,6 +1015,8 @@ a510_emit_hw_clear_rect(struct a510_cmd_buffer *cmd,
                         uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2,
                         const uint32_t clear_dw[4])
 {
+   if (!a510_cmd_ensure_space(cmd, 256u))
+      return;
    A510IbWriter *ib = &cmd->ib;
    a510_emit_restore_state(cmd);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);

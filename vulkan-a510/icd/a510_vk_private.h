@@ -63,8 +63,9 @@
 #define A510_MAX_RP_ATTACHMENTS     10u
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
-#define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB (O(1) fast clears/blits) */
-#define A510_SHADER_ARENA_BYTES     (1u * 1024u * 1024u) /* 1 MiB shared shader BO */
+#define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB chunk (chains up to 32 chunks = 4 MiB) */
+#define A510_MAX_CMD_CHUNKS         32u
+#define A510_SHADER_ARENA_BYTES     (2u * 1024u * 1024u) /* 2 MiB shared shader BO */
 
 struct a510_image_view;
 struct a510_sampler;
@@ -114,11 +115,21 @@ struct a510_device {
    A510KnlDevice knl;
    A510KnlBo event_bo;        /* 4 KiB scratch BO for CP_EVENT_WRITE timestamps */
    A510KnlBo border_color_bo; /* 4 KiB standard Vulkan border color table (6 x 0x80B) */
-   A510KnlBo shader_arena_bo; /* 4 MiB shared shader binary pool (avoids KMD BO exhaustion) */
+   A510KnlBo shader_arena_bo; /* 2 MiB shared shader binary pool (avoids KMD BO exhaustion) */
    uint64_t shader_arena_off;
    simple_mtx_t shader_arena_mtx;
+   A510KnlBo pvtmem_bo;       /* Lazy per-fiber private scratch memory for spilling shaders */
+   uint32_t pvtmem_per_fiber;
+   uint32_t pvtmem_per_sp;
+   simple_mtx_t pvtmem_mtx;
    simple_mtx_t submit_mtx;
    uint64_t last_submitted_fence;
+   uint32_t max_submit_dwords;
+   uint32_t last_submit_dwords;
+   uint32_t last_submit_slices;
+   uint32_t wait_timeout_streak;
+   bool hang_reported;
+   bool pvtmem_reported;
 };
 
 struct a510_sync {
@@ -356,9 +367,13 @@ struct a510_pipeline {
 struct a510_cmd_buffer {
    struct vk_command_buffer vk;
    struct a510_device *device;
-   A510KnlBo ib_bo;
+   A510KnlBo ib_chunks[A510_MAX_CMD_CHUNKS];
+   uint32_t ib_chunk_dwords[A510_MAX_CMD_CHUNKS];
+   uint32_t ib_chunk_count; /* allocated chunks (1..A510_MAX_CMD_CHUNKS) */
+   uint32_t ib_cur_chunk;   /* active recording chunk index */
    A510IbWriter ib;
    bool has_ib;
+   bool ib_overflow;
 
    /* Bound compute state */
    struct a510_pipeline *compute_pipeline;
@@ -443,9 +458,14 @@ extern const struct vk_sync_type a510_sync_type;
 extern const struct vk_command_buffer_ops a510_cmd_buffer_ops;
 
 VkResult a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit);
+bool a510_cmd_ensure_space(struct a510_cmd_buffer *cmd, size_t min_dwords);
 struct a510_format_info a510_get_format_info(VkFormat format);
 uint64_t a510_alloc_shader_binary(struct a510_device *dev, const void *bin,
-                                  uint32_t size, A510KnlBo *fallback_bo);
+                                  uint32_t size, uint32_t min_pad_bytes,
+                                  A510KnlBo *fallback_bo);
+bool a510_ensure_pvtmem(struct a510_device *dev, uint32_t pvtmem_size,
+                        uint64_t *out_iova, uint32_t *out_per_fiber,
+                        uint32_t *out_per_sp);
 void a510_pack_clear_color(const struct a510_format_info *fi, const VkClearColorValue *c,
                            uint32_t out_dw[4]);
 void a510_emit_mem_fill(A510IbWriter *ib, uint64_t iova, uint64_t bytes, uint32_t pattern);

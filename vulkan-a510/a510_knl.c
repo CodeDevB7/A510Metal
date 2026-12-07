@@ -268,3 +268,16 @@ int a510_knl_note(A510KnlDevice *dev, uint32_t kind, const uint32_t *words, uint
     return dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodNote,
                                       &req, sizeof(req), NULL, 0u);
 }
+
+int a510_knl_report_text(A510KnlDevice *dev, const char *text) {
+    if (!dev || !text || !text[0]) return -1;
+    struct NativeAdrenoAbiMetadata req;
+    memset(&req, 0, sizeof(req));
+    size_t len = strlen(text);
+    if (len > NativeAdrenoAbiMetadataBytes) len = NativeAdrenoAbiMetadataBytes;
+    req.handle = 0ull;
+    req.bytes = (uint32_t)len;
+    memcpy(req.text, text, len);
+    return dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodSetMetadata,
+                                      &req, sizeof(req), NULL, 0u);
+}

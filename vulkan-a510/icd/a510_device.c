@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "a510_vk_private.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -88,7 +89,20 @@ a510_sync_wait(struct vk_device *vk_dev,
    int rc = a510_knl_wait_fence(&dev->knl, sync->fence, rel_ns);
    if (rc == 0) {
       sync->signaled = true;
+      dev->wait_timeout_streak = 0u;
       return VK_SUCCESS;
+   }
+   if (rel_ns >= 50000000ull) {
+      dev->wait_timeout_streak++;
+      if (!dev->hang_reported && (rel_ns >= 500000000ull || dev->wait_timeout_streak >= 10u)) {
+         dev->hang_reported = true;
+         char msg[64];
+         snprintf(msg, sizeof(msg), "P A510 wait-to f=%llu dw=%u/%u sl=%u pvt=%u",
+                  (unsigned long long)sync->fence,
+                  dev->last_submit_dwords, dev->max_submit_dwords,
+                  dev->last_submit_slices, dev->pvtmem_per_fiber);
+         (void)a510_knl_report_text(&dev->knl, msg);
+      }
    }
    return VK_TIMEOUT;
 }
@@ -672,6 +686,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
    dev->pdev = pdev;
    simple_mtx_init(&dev->submit_mtx, mtx_plain);
    simple_mtx_init(&dev->shader_arena_mtx, mtx_plain);
+   simple_mtx_init(&dev->pvtmem_mtx, mtx_plain);
 
    struct vk_device_dispatch_table dispatch_table;
    vk_device_dispatch_table_from_entrypoints(&dispatch_table, &a510_device_entrypoints, true);
@@ -862,6 +877,8 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       vk_queue_finish(&dev->queue->vk);
       vk_free(&dev->vk.alloc, dev->queue);
    }
+   if (dev->pvtmem_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &dev->pvtmem_bo);
    if (dev->shader_arena_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &dev->shader_arena_bo);
    if (dev->border_color_bo.handle)
@@ -873,34 +890,85 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (dev->darwin_conn)
       a510_knl_darwin_close(dev->darwin_conn);
    vk_device_finish(&dev->vk);
+   simple_mtx_destroy(&dev->pvtmem_mtx);
    simple_mtx_destroy(&dev->shader_arena_mtx);
    simple_mtx_destroy(&dev->submit_mtx);
    vk_free2(&dev->pdev->instance->vk.alloc, pAllocator, dev);
 }
 
+bool
+a510_ensure_pvtmem(struct a510_device *dev, uint32_t pvtmem_size,
+                   uint64_t *out_iova, uint32_t *out_per_fiber,
+                   uint32_t *out_per_sp)
+{
+   if (!dev || pvtmem_size == 0u)
+      return false;
+
+   uint32_t per_fiber = align(pvtmem_size, 512u);
+   uint32_t fibers_per_sp = dev->pdev->dev_info.fibers_per_sp ? dev->pdev->dev_info.fibers_per_sp : (64u * 16u);
+   uint32_t num_sp = dev->pdev->dev_info.num_sp_cores ? dev->pdev->dev_info.num_sp_cores : 2u;
+
+   simple_mtx_lock(&dev->pvtmem_mtx);
+   if (!dev->pvtmem_bo.handle || dev->pvtmem_per_fiber < per_fiber) {
+      uint32_t per_sp = align(per_fiber * fibers_per_sp, 4096u);
+      uint64_t total = (uint64_t)per_sp * (uint64_t)num_sp;
+      A510KnlBo new_bo = { 0 };
+      if (a510_knl_bo_alloc(&dev->knl, total, 12u, false, &new_bo) == 0) {
+         if (dev->pvtmem_bo.handle) {
+            if (dev->last_submitted_fence)
+               (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
+            (void)a510_knl_bo_free(&dev->knl, &dev->pvtmem_bo);
+         }
+         dev->pvtmem_bo = new_bo;
+         dev->pvtmem_per_fiber = per_fiber;
+         dev->pvtmem_per_sp = per_sp;
+         if (!dev->pvtmem_reported) {
+            dev->pvtmem_reported = true;
+            char msg[64];
+            snprintf(msg, sizeof(msg), "P A510 pvtmem=%uB total=%uKiB",
+                     per_fiber, (uint32_t)(total >> 10));
+            (void)a510_knl_report_text(&dev->knl, msg);
+         }
+      }
+   }
+   bool ok = (dev->pvtmem_bo.handle != 0u && dev->pvtmem_per_fiber >= per_fiber);
+   if (ok) {
+      if (out_iova) *out_iova = dev->pvtmem_bo.iova;
+      if (out_per_fiber) *out_per_fiber = dev->pvtmem_per_fiber;
+      if (out_per_sp) *out_per_sp = dev->pvtmem_per_sp;
+   }
+   simple_mtx_unlock(&dev->pvtmem_mtx);
+   return ok;
+}
+
 uint64_t
 a510_alloc_shader_binary(struct a510_device *dev, const void *bin,
-                         uint32_t size, A510KnlBo *fallback_bo)
+                         uint32_t size, uint32_t min_pad_bytes,
+                         A510KnlBo *fallback_bo)
 {
    memset(fallback_bo, 0, sizeof(*fallback_bo));
    if (!bin || size == 0u)
       return 0ull;
 
-   uint64_t aligned_sz = align64((uint64_t)size, 128ull);
+   uint64_t req_sz = MAX2((uint64_t)size, (uint64_t)min_pad_bytes);
+   uint64_t aligned_sz = align64(req_sz, 128ull);
    if (dev->shader_arena_bo.handle && dev->shader_arena_bo.cpu_ptr) {
       simple_mtx_lock(&dev->shader_arena_mtx);
       if (dev->shader_arena_off + aligned_sz <= A510_SHADER_ARENA_BYTES) {
          uint64_t off = dev->shader_arena_off;
          dev->shader_arena_off += aligned_sz;
          simple_mtx_unlock(&dev->shader_arena_mtx);
-         memcpy((uint8_t *)dev->shader_arena_bo.cpu_ptr + off, bin, size);
+         uint8_t *dst = (uint8_t *)dev->shader_arena_bo.cpu_ptr + off;
+         memcpy(dst, bin, size);
+         if (aligned_sz > size)
+            memset(dst + size, 0, (size_t)(aligned_sz - size));
          __sync_synchronize();
          return dev->shader_arena_bo.iova + off;
       }
       simple_mtx_unlock(&dev->shader_arena_mtx);
    }
 
-   uint64_t bo_bytes = align64((uint64_t)size, 4096ull);
+   uint64_t bo_bytes = align64(req_sz, 4096ull);
    if (a510_knl_bo_alloc(&dev->knl, bo_bytes, 12u, false, fallback_bo) != 0 ||
        a510_knl_bo_cpu_map(&dev->knl, fallback_bo) != 0) {
       (void)a510_knl_bo_free(&dev->knl, fallback_bo);
@@ -908,6 +976,8 @@ a510_alloc_shader_binary(struct a510_device *dev, const void *bin,
       return 0ull;
    }
    memcpy(fallback_bo->cpu_ptr, bin, size);
+   if (bo_bytes > size)
+      memset((uint8_t *)fallback_bo->cpu_ptr + size, 0, (size_t)(bo_bytes - size));
    __sync_synchronize();
    return fallback_bo->iova;
 }

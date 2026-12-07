@@ -434,7 +434,8 @@ a510_compile_graphics_stage(struct a510_device *dev,
       return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
    }
 
-   uint64_t sh_iova = a510_alloc_shader_binary(dev, v->bin, v->info.size, out_bo);
+   uint64_t sh_iova = a510_alloc_shader_binary(dev, v->bin, v->info.size,
+                                               v->instrlen * 128u, out_bo);
    if (!sh_iova) {
       ralloc_free(v);
       ir3_shader_destroy(sh);
@@ -977,6 +978,8 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    }
 
    /* 1. Emit fd5_emit_sysmem_prep (BYPASS mode direct to linear DRAM attachments). */
+   if (!a510_cmd_ensure_space(cmd, 1024u))
+      return;
    a510_emit_restore_state(cmd);
    a510_emit_event_write(cmd, LRZ_FLUSH_INVALIDATE, false);
    a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_LRZ_CNTL, 1u);
@@ -1160,6 +1163,8 @@ a510_CmdNextSubpass2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    (void)pSubpassBeginInfo;
    (void)pSubpassEndInfo;
+   if (!a510_cmd_ensure_space(cmd, 64u))
+      return;
 
    a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
    a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
@@ -1175,18 +1180,20 @@ a510_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    (void)pSubpassEndInfo;
 
-   /* Exact fd5_emit_sysmem_fini: flush CCU color & depth caches to DRAM! */
-   a510_ib_pkt7(&cmd->ib, CP_SKIP_IB2_ENABLE_GLOBAL, 1u);
-   a510_ib_push(&cmd->ib, 0u);
-   a510_emit_event_write(cmd, LRZ_FLUSH_INVALIDATE, false);
-   a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_LRZ_CNTL, 1u);
-   a510_ib_push(&cmd->ib, 0u);
+   if (a510_cmd_ensure_space(cmd, 64u)) {
+      /* Exact fd5_emit_sysmem_fini: flush CCU color & depth caches to DRAM! */
+      a510_ib_pkt7(&cmd->ib, CP_SKIP_IB2_ENABLE_GLOBAL, 1u);
+      a510_ib_push(&cmd->ib, 0u);
+      a510_emit_event_write(cmd, LRZ_FLUSH_INVALIDATE, false);
+      a510_ib_pkt4(&cmd->ib, REG_A5XX_GRAS_LRZ_CNTL, 1u);
+      a510_ib_push(&cmd->ib, 0u);
 
-   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
-   a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
-   a510_emit_event_write(cmd, PC_CCU_FLUSH_DEPTH_TS, true);
-   a510_emit_uche_invalidate(&cmd->ib);
-   a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+      a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+      a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
+      a510_emit_event_write(cmd, PC_CCU_FLUSH_DEPTH_TS, true);
+      a510_emit_uche_invalidate(&cmd->ib);
+      a510_ib_pkt7(&cmd->ib, CP_WAIT_FOR_IDLE, 0u);
+   }
 
    cmd->in_render_pass = false;
    cmd->render_pass = NULL;
@@ -1296,25 +1303,21 @@ a510_next_regid(uint32_t reg, uint32_t inc)
 
 static void
 a510_emit_stage_shader_preload(A510IbWriter *ib,
-                               const struct ir3_shader_variant *v,
+                               uint64_t shader_iova,
                                enum a4xx_state_block sb,
                                uint32_t instrlen_units)
 {
-   if (instrlen_units == 0u || !v->bin)
+   if (instrlen_units == 0u || shader_iova == 0ull)
       return;
-   uint32_t sz = instrlen_units * 32u;
-   a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + sz);
+   /* Exact Mesa fd5_emit_shader(SS4_INDIRECT): 4 dwords total instead of up to 2048 dwords! */
+   a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u);
    a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
-                    CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+                    CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
                     CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
                     CP_LOAD_STATE4_0_NUM_UNIT(instrlen_units));
    a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
-                    CP_LOAD_STATE4_1_EXT_SRC_ADDR(0u));
-   a510_ib_push(ib, 0u);
-   const uint32_t *words = (const uint32_t *)v->bin;
-   uint32_t avail = v->info.size / 4u;
-   for (uint32_t w = 0u; w < sz; ++w)
-      a510_ib_push(ib, (w < avail) ? words[w] : 0u);
+                    CP_LOAD_STATE4_1_EXT_SRC_ADDR((uint32_t)(shader_iova & 0xFFFFFFFFull)));
+   a510_ib_push(ib, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI((uint32_t)(shader_iova >> 32)));
 }
 
 static void
@@ -1352,7 +1355,9 @@ a510_calc_constlen_4vec4(const struct ir3_shader_variant *v, uint32_t push_dword
 }
 
 static uint32_t
-a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
+a510_emit_graphics_program(struct a510_cmd_buffer *cmd,
+                           uint32_t *out_vs_const_dw,
+                           uint32_t *out_fs_const_dw)
 {
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline *pipe = cmd->gfx_pipeline;
@@ -1361,6 +1366,12 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
 
    uint32_t vs_constlen = a510_calc_constlen_4vec4(vs, pipe->vs_push_dwords);
    uint32_t fs_constlen = a510_calc_constlen_4vec4(fs, pipe->fs_push_dwords);
+   if (vs_constlen + fs_constlen > 128u) {
+      if (vs_constlen > 64u) vs_constlen = 64u;
+      if (vs_constlen + fs_constlen > 128u) fs_constlen = 128u - vs_constlen;
+   }
+   if (out_vs_const_dw) *out_vs_const_dw = vs_constlen * 16u;
+   if (out_fs_const_dw) *out_fs_const_dw = fs_constlen * 16u;
    uint32_t vs_instrlen = vs->instrlen;
    uint32_t fs_instrlen = fs->instrlen;
    if (vs_instrlen + fs_instrlen > 64u) {
@@ -1402,11 +1413,31 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
    for (unsigned k = 0u; k < IJ_COUNT; ++k)
       ij_regid[k] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL + k);
 
-   /* Zero VS/FS private memory base registers */
-   a510_ib_pkt4(ib, REG_A5XX_SP_VS_PVT_MEM_PARAM, 4u);
-   for (int k = 0; k < 4; ++k) a510_ib_push(ib, 0u);
-   a510_ib_pkt4(ib, REG_A5XX_SP_FS_PVT_MEM_PARAM, 4u);
-   for (int k = 0; k < 4; ++k) a510_ib_push(ib, 0u);
+   /* Program VS/FS private memory base registers (lazy scratch BO for spilling shaders) */
+   uint64_t vs_pvt_iova = 0ull, fs_pvt_iova = 0ull;
+   uint32_t vs_pvt_f = 0u, vs_pvt_sp = 0u, fs_pvt_f = 0u, fs_pvt_sp = 0u;
+   if (vs->pvtmem_size > 0u &&
+       a510_ensure_pvtmem(cmd->device, vs->pvtmem_size, &vs_pvt_iova, &vs_pvt_f, &vs_pvt_sp)) {
+      a510_ib_pkt4(ib, REG_A5XX_SP_VS_PVT_MEM_PARAM, 4u);
+      a510_ib_push(ib, A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(vs_pvt_f) |
+                       A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(vs_pvt_sp));
+      a510_ib_addr(ib, vs_pvt_iova);
+      a510_ib_push(ib, A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(vs_pvt_sp));
+   } else {
+      a510_ib_pkt4(ib, REG_A5XX_SP_VS_PVT_MEM_PARAM, 4u);
+      for (int k = 0; k < 4; ++k) a510_ib_push(ib, 0u);
+   }
+   if (fs->pvtmem_size > 0u &&
+       a510_ensure_pvtmem(cmd->device, fs->pvtmem_size, &fs_pvt_iova, &fs_pvt_f, &fs_pvt_sp)) {
+      a510_ib_pkt4(ib, REG_A5XX_SP_FS_PVT_MEM_PARAM, 4u);
+      a510_ib_push(ib, A5XX_SP_FS_PVT_MEM_PARAM_MEMSIZEPERITEM(fs_pvt_f) |
+                       A5XX_SP_FS_PVT_MEM_PARAM_HWSTACKOFFSET(fs_pvt_sp));
+      a510_ib_addr(ib, fs_pvt_iova);
+      a510_ib_push(ib, A5XX_SP_FS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(fs_pvt_sp));
+   } else {
+      a510_ib_pkt4(ib, REG_A5XX_SP_FS_PVT_MEM_PARAM, 4u);
+      for (int k = 0; k < 4; ++k) a510_ib_push(ib, 0u);
+   }
 
    /* HLSQ_*_CONFIG */
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_VS_CONFIG, 5u);
@@ -1540,7 +1571,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
    /* SP_VS_OBJ_START + VS shader preload */
    a510_ib_pkt4(ib, REG_A5XX_SP_VS_OBJ_START, 2u);
    a510_ib_addr(ib, pipe->vs_iova);
-   a510_emit_stage_shader_preload(ib, vs, SB4_VS_SHADER, vs_instrlen);
+   a510_emit_stage_shader_preload(ib, pipe->vs_iova, SB4_VS_SHADER, vs_instrlen);
 
    a510_ib_pkt4(ib, REG_A5XX_PC_PRIM_VTX_CNTL, 1u);
    a510_ib_push(ib, COND(vs->writes_psize, A5XX_PC_PRIM_VTX_CNTL_PSIZE));
@@ -1669,7 +1700,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd)
    a510_ib_push(ib, A5XX_PC_CLIP_CNTL_CLIP_MASK(clip_mask));
 
    /* Preload FS instructions */
-   a510_emit_stage_shader_preload(ib, fs, SB4_FS_SHADER, fs_instrlen);
+   a510_emit_stage_shader_preload(ib, pipe->fs_iova, SB4_FS_SHADER, fs_instrlen);
 
    /* VFD_CONTROL_1..5 (vertex_id / instance_id delivery) */
    a510_ib_pkt4(ib, REG_A5XX_VFD_CONTROL_1, 5u);
@@ -1935,6 +1966,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                                 enum a4xx_state_block sb_shader,
                                 enum a4xx_state_block sb_ssbo,
                                 uint32_t push_dwords,
+                                uint32_t max_const_dw,
                                 bool is_vs,
                                 uint32_t first_vertex,
                                 uint32_t first_instance,
@@ -2093,6 +2125,8 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
    }
 
    if (max_dw > 0u) {
+      if (max_const_dw > 0u && max_dw > max_const_dw)
+         max_dw = max_const_dw;
       a510_emit_stage_consts(ib, sb_shader, 0u, cbuf, max_dw);
    }
 
@@ -2182,10 +2216,16 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
       sc = cmd->scissor;
    else if (pipe->has_static_scissor)
       sc = pipe->static_scissor;
-   uint32_t minx = (uint32_t)MAX2(sc.offset.x, 0);
-   uint32_t miny = (uint32_t)MAX2(sc.offset.y, 0);
-   uint32_t maxx = (sc.extent.width > 0u) ? (minx + sc.extent.width - 1u) : minx;
-   uint32_t maxy = (sc.extent.height > 0u) ? (miny + sc.extent.height - 1u) : miny;
+   uint64_t sminx = (uint64_t)MAX2(sc.offset.x, 0);
+   uint64_t sminy = (uint64_t)MAX2(sc.offset.y, 0);
+   uint64_t smaxx = (sc.extent.width > 0u) ? (sminx + (uint64_t)sc.extent.width - 1ull) : sminx;
+   uint64_t smaxy = (sc.extent.height > 0u) ? (sminy + (uint64_t)sc.extent.height - 1ull) : sminy;
+   uint32_t minx = (uint32_t)MIN2(sminx, 16383ull);
+   uint32_t miny = (uint32_t)MIN2(sminy, 16383ull);
+   uint32_t maxx = (uint32_t)MIN2(smaxx, 16383ull);
+   uint32_t maxy = (uint32_t)MIN2(smaxy, 16383ull);
+   if (maxx < minx) maxx = minx;
+   if (maxy < miny) maxy = miny;
 
    a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0, 2u);
    a510_ib_push(ib, A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(minx) | A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(miny));
@@ -2217,7 +2257,8 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, A5XX_GRAS_CL_VPORT_ZSCALE_0(zscale));
 
    /* 4. Emit VS + FS shaders & linkage */
-   uint32_t max_loc = a510_emit_graphics_program(cmd);
+   uint32_t vs_const_dw = 0u, fs_const_dw = 0u;
+   uint32_t max_loc = a510_emit_graphics_program(cmd, &vs_const_dw, &fs_const_dw);
 
    /* 5. Rasterizer & PC_PRIMITIVE_CNTL */
    a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_CNTL, 1u);
@@ -2284,9 +2325,9 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    a510_emit_gfx_textures(cmd, pipe->vs_variant, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
    a510_emit_gfx_textures(cmd, pipe->fs_variant, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO,
-                                   pipe->vs_push_dwords, true, first_vertex, first_instance, indexed);
+                                   pipe->vs_push_dwords, vs_const_dw, true, first_vertex, first_instance, indexed);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO,
-                                   pipe->fs_push_dwords, false, 0u, 0u, false);
+                                   pipe->fs_push_dwords, fs_const_dw, false, 0u, 0u, false);
 
    /* FramebufferFetch reads the active linear color attachment through TPL1 (isam).
     * Flush prior RB/CCU writes in BYPASS mode to DRAM and invalidate UCHE/TPL1 so
@@ -2308,6 +2349,17 @@ a510_draw_initiator(enum pc_di_primtype prim, enum pc_di_src_sel src, enum a4xx_
           CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(idx);
 }
 
+static bool
+a510_scissor_is_empty(const struct a510_cmd_buffer *cmd)
+{
+   const struct a510_pipeline *pipe = cmd->gfx_pipeline;
+   if (pipe->dynamic_scissor && cmd->scissor_set)
+      return (cmd->scissor.extent.width == 0u || cmd->scissor.extent.height == 0u);
+   if (pipe->has_static_scissor)
+      return (pipe->static_scissor.extent.width == 0u || pipe->static_scissor.extent.height == 0u);
+   return false;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 a510_CmdDraw(VkCommandBuffer commandBuffer,
              uint32_t vertexCount,
@@ -2317,7 +2369,9 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
-       vertexCount == 0u || instanceCount == 0u)
+       vertexCount == 0u || instanceCount == 0u || a510_scissor_is_empty(cmd))
+      return;
+   if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
@@ -2350,7 +2404,9 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
-       !cmd->index_buffer || indexCount == 0u || instanceCount == 0u)
+       !cmd->index_buffer || indexCount == 0u || instanceCount == 0u || a510_scissor_is_empty(cmd))
+      return;
+   if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
@@ -2358,8 +2414,10 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
    enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)
                                     ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT;
-   uint64_t idx_addr = cmd->index_buffer->iova + cmd->index_offset + (uint64_t)firstIndex * idx_bytes;
-   uint32_t max_indices = (uint32_t)(cmd->index_buffer->vk.size / idx_bytes);
+   uint64_t idx_off = cmd->index_offset + (uint64_t)firstIndex * idx_bytes;
+   uint64_t idx_addr = cmd->index_buffer->iova + idx_off;
+   uint64_t rem_bytes = (cmd->index_buffer->vk.size > idx_off) ? (cmd->index_buffer->vk.size - idx_off) : 0ull;
+   uint32_t max_indices = (uint32_t)(rem_bytes / idx_bytes);
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);
@@ -2392,7 +2450,9 @@ a510_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, buf, _buffer);
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
-       !buf || drawCount == 0u)
+       !buf || drawCount == 0u || a510_scissor_is_empty(cmd))
+      return;
+   if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
    a510_emit_graphics_draw_state(cmd, false, 0u, 0u);
@@ -2402,6 +2462,9 @@ a510_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_CNTL, 1u);
    a510_ib_push(ib, 0x00000008u);
    for (uint32_t d = 0u; d < drawCount; ++d) {
+      if (!a510_cmd_ensure_space(cmd, 8u))
+         return;
+      ib = &cmd->ib;
       uint64_t addr = buf->iova + offset + (uint64_t)d * stride;
       a510_ib_pkt7(ib, CP_DRAW_INDIRECT, 3u);
       a510_ib_push(ib, a510_draw_initiator(cmd->gfx_pipeline->prim_type, DI_SRC_SEL_AUTO_INDEX, INDEX4_SIZE_32_BIT));
@@ -2419,7 +2482,9 @@ a510_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_buffer, buf, _buffer);
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
-       !buf || !cmd->index_buffer || drawCount == 0u)
+       !buf || !cmd->index_buffer || drawCount == 0u || a510_scissor_is_empty(cmd))
+      return;
+   if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
    a510_emit_graphics_draw_state(cmd, true, 0u, 0u);
@@ -2427,7 +2492,9 @@ a510_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)
                                     ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT;
    uint64_t idx_addr = cmd->index_buffer->iova + cmd->index_offset;
-   uint32_t max_indices = (uint32_t)(cmd->index_buffer->vk.size / idx_bytes);
+   uint64_t rem_bytes = (cmd->index_buffer->vk.size > cmd->index_offset)
+                           ? (cmd->index_buffer->vk.size - cmd->index_offset) : 0ull;
+   uint32_t max_indices = (uint32_t)(rem_bytes / idx_bytes);
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
@@ -2435,6 +2502,9 @@ a510_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_CNTL, 1u);
    a510_ib_push(ib, 0x00000008u);
    for (uint32_t d = 0u; d < drawCount; ++d) {
+      if (!a510_cmd_ensure_space(cmd, 12u))
+         return;
+      ib = &cmd->ib;
       uint64_t addr = buf->iova + offset + (uint64_t)d * stride;
       a510_ib_pkt7(ib, CP_DRAW_INDX_INDIRECT, 6u);
       a510_ib_push(ib, a510_draw_initiator(cmd->gfx_pipeline->prim_type, DI_SRC_SEL_DMA, idx_sz));

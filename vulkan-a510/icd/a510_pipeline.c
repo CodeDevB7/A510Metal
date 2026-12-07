@@ -211,7 +211,9 @@ a510_CreateComputePipelines(VkDevice _device,
       /* ir3_shader_create_variant() already runs assemble_variant() and frees v->ir;
        * the assembled Adreno 510 binary lives directly in pipe->variant->bin. */
       pipe->shader_iova = a510_alloc_shader_binary(dev, pipe->variant->bin,
-                                                   pipe->variant->info.size, &pipe->shader_bo);
+                                                   pipe->variant->info.size,
+                                                   pipe->variant->instrlen * 128u,
+                                                   &pipe->shader_bo);
       if (!pipe->shader_iova) {
          ralloc_free(pipe->variant);
          ir3_shader_destroy(pipe->shader);
