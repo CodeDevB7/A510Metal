@@ -2107,7 +2107,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             memcpy(&cbuf[base], (const uint8_t *)v->constant_data + r->start, MIN2(avail, dw * 4u));
             if (base + dw > max_dw) max_dw = base + dw;
          }
-      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && ubo_cpu[r->ubo.block]) {
          /* Always use SS4_INDIRECT for UBOs: the GPU reads at draw time,
           * not record time. This ensures correct data even if the UBO is
           * filled after recording (e.g., via vkCmdUpdateBuffer). */
