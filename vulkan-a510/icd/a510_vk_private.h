@@ -52,15 +52,17 @@
 
 #define A510_MAX_SETS               8u
 #define A510_MAX_BINDINGS_PER_SET   64u
-#define A510_MAX_SSBOS              16u
-#define A510_MAX_UBOS               16u
-#define A510_MAX_TEXTURES           16u
+#define A510_MAX_ENTRIES_PER_SET    128u
+#define A510_MAX_SSBOS              32u
+#define A510_MAX_UBOS               32u
+#define A510_MAX_TEXTURES           32u
 #define A510_MAX_SAMPLERS           16u
-#define A510_MAX_IMAGES             8u
+#define A510_MAX_IMAGES             16u
 #define A510_MAX_VERTEX_BINDINGS    16u
 #define A510_MAX_VERTEX_ATTRIBS     16u
 #define A510_MAX_COLOR_ATTACHMENTS  8u
-#define A510_MAX_RP_ATTACHMENTS     10u
+#define A510_MAX_RP_ATTACHMENTS     12u
+#define A510_MAX_SUBPASSES          8u
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
 #define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB chunk (chains up to 32 chunks = 4 MiB) */
@@ -130,6 +132,16 @@ struct a510_device {
    uint32_t wait_timeout_streak;
    bool hang_reported;
    bool pvtmem_reported;
+   bool io_diag_reported;
+   uint64_t io_diag_fence;
+   uint32_t io_diag_w;
+   uint32_t io_diag_h;
+   uint32_t io_diag_dirty;
+   uint32_t io_diag_draws;
+   uint32_t io_diag_b2d;
+   bool io_diag_imp;
+   void *io_diag_mapped;
+   uint64_t io_diag_bytes;
 };
 
 struct a510_sync {
@@ -217,10 +229,19 @@ struct a510_rp_attachment {
    VkAttachmentStoreOp stencil_store_op;
 };
 
+struct a510_rp_subpass {
+   uint32_t color_count;
+   uint32_t color_attachments[A510_MAX_COLOR_ATTACHMENTS];
+   uint32_t depth_attachment; /* VK_ATTACHMENT_UNUSED if none */
+};
+
 struct a510_render_pass {
    struct vk_object_base base;
    uint32_t attachment_count;
    struct a510_rp_attachment attachments[A510_MAX_RP_ATTACHMENTS];
+   uint32_t subpass_count;
+   struct a510_rp_subpass subpasses[A510_MAX_SUBPASSES];
+   /* Active subpass 0 aliases for convenience */
    uint32_t color_count;
    uint32_t color_attachments[A510_MAX_COLOR_ATTACHMENTS];
    uint32_t depth_attachment; /* VK_ATTACHMENT_UNUSED if none */
@@ -239,13 +260,18 @@ struct a510_descriptor_binding {
    uint32_t binding;
    VkDescriptorType type;
    uint32_t count;
+   uint32_t entry_offset;
    VkShaderStageFlags stages;
+   bool has_immutable_samplers;
 };
 
 struct a510_descriptor_set_layout {
    struct vk_object_base base;
    uint32_t binding_count;
+   uint32_t entry_count;
    struct a510_descriptor_binding bindings[A510_MAX_BINDINGS_PER_SET];
+   int16_t binding_to_idx[A510_MAX_BINDINGS_PER_SET];
+   struct a510_sampler *immutable_samplers[A510_MAX_ENTRIES_PER_SET];
 };
 
 struct a510_pipeline_layout {
@@ -253,7 +279,7 @@ struct a510_pipeline_layout {
    uint32_t set_count;
    struct a510_descriptor_set_layout *sets[A510_MAX_SETS];
    uint32_t push_const_size;
-   /* Flat resource slot maps: [set][binding] -> slot index (or -1) */
+   /* Flat resource base slot maps: [set][binding] -> base slot index (or -1) */
    int8_t ssbo_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    int8_t ubo_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
    int8_t tex_slot[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
@@ -281,7 +307,7 @@ struct a510_descriptor_entry {
 struct a510_descriptor_set {
    struct vk_object_base base;
    struct a510_descriptor_set_layout *layout;
-   struct a510_descriptor_entry entries[A510_MAX_BINDINGS_PER_SET];
+   struct a510_descriptor_entry entries[A510_MAX_ENTRIES_PER_SET];
 };
 
 struct a510_descriptor_pool {
@@ -379,7 +405,7 @@ struct a510_cmd_buffer {
    struct a510_pipeline *compute_pipeline;
    struct a510_pipeline_layout *compute_layout;
    struct a510_descriptor_set *sets[A510_MAX_SETS];
-   uint32_t compute_dyn_offsets[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
+   uint32_t compute_dyn_offsets[A510_MAX_SETS][A510_MAX_ENTRIES_PER_SET];
    uint8_t push_consts[A510_MAX_PUSH_CONST_BYTES];
    bool compute_prog_dirty;
 
@@ -387,7 +413,7 @@ struct a510_cmd_buffer {
    struct a510_pipeline *gfx_pipeline;
    struct a510_pipeline_layout *gfx_layout;
    struct a510_descriptor_set *gfx_sets[A510_MAX_SETS];
-   uint32_t gfx_dyn_offsets[A510_MAX_SETS][A510_MAX_BINDINGS_PER_SET];
+   uint32_t gfx_dyn_offsets[A510_MAX_SETS][A510_MAX_ENTRIES_PER_SET];
    struct a510_buffer *vertex_buffers[A510_MAX_VERTEX_BINDINGS];
    uint64_t vertex_offsets[A510_MAX_VERTEX_BINDINGS];
    struct a510_buffer *index_buffer;
@@ -406,8 +432,18 @@ struct a510_cmd_buffer {
    /* Active render pass */
    bool in_render_pass;
    struct a510_render_pass *render_pass;
+   uint32_t subpass_idx;
    struct a510_framebuffer *framebuffer;
    VkRect2D render_area;
+
+   /* Per-command-buffer diagnostic counters for first large frame */
+   uint32_t draw_count;
+   uint32_t blit2d_count;
+   uint32_t last_rp_w;
+   uint32_t last_rp_h;
+   bool last_rp_imported;
+   void *last_rp_mapped;
+   uint64_t last_rp_bytes;
 
    /* Imported host BOs written by this command buffer (for selective KMD bounce writeback) */
    uint64_t dirty_imports[15];
@@ -507,6 +543,31 @@ static inline bool a510_ib_pkt7(A510IbWriter *w, uint32_t opcode, uint32_t count
 static inline bool a510_ib_addr(A510IbWriter *w, uint64_t addr) {
    return a510_ib_push(w, (uint32_t)(addr & 0xFFFFFFFFull)) &&
           a510_ib_push(w, (uint32_t)(addr >> 32));
+}
+
+static inline const struct a510_descriptor_binding *
+a510_dsl_find_binding(const struct a510_descriptor_set_layout *sl, uint32_t binding) {
+   if (!sl || binding >= A510_MAX_BINDINGS_PER_SET)
+      return NULL;
+   int16_t idx = sl->binding_to_idx[binding];
+   if (idx < 0 || (uint32_t)idx >= sl->binding_count)
+      return NULL;
+   return &sl->bindings[idx];
+}
+
+/* Resolve a descriptor set entry by Vulkan binding number using the flat
+ * entry_offset indexing introduced with immutable samplers / dstArrayElement. */
+static inline const struct a510_descriptor_entry *
+a510_ds_entry(const struct a510_descriptor_set *ds, uint32_t binding) {
+   if (!ds || !ds->layout)
+      return NULL;
+   const struct a510_descriptor_binding *db = a510_dsl_find_binding(ds->layout, binding);
+   if (!db)
+      return NULL;
+   uint32_t ei = db->entry_offset;
+   if (ei >= A510_MAX_ENTRIES_PER_SET)
+      return NULL;
+   return &ds->entries[ei];
 }
 
 static inline void a510_cmd_mark_written_handle(struct a510_cmd_buffer *cmd, uint64_t handle) {

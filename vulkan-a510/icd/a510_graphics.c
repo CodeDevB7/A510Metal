@@ -958,6 +958,25 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    cmd->in_render_pass = true;
    cmd->render_pass = rp;
    cmd->framebuffer = fb;
+   if (fb) {
+      cmd->last_rp_w = fb->width;
+      cmd->last_rp_h = fb->height;
+      cmd->last_rp_imported = false;
+      cmd->last_rp_mapped = NULL;
+      cmd->last_rp_bytes = 0;
+      if (rp && rp->color_count > 0) {
+         uint32_t att = rp->color_attachments[0];
+         if (att != VK_ATTACHMENT_UNUSED && att < fb->attachment_count && fb->attachments[att] && fb->attachments[att]->image) {
+            void *mapped = fb->attachments[att]->image->mem && fb->attachments[att]->image->mem->mapped
+                           ? fb->attachments[att]->image->mem->mapped : NULL;
+            if (mapped) {
+               cmd->last_rp_imported = true;
+               cmd->last_rp_mapped = mapped;
+               cmd->last_rp_bytes = fb->attachments[att]->image->mem->size;
+            }
+         }
+      }
+   }
    cmd->render_area = pRenderPassBegin->renderArea;
    cmd->gfx_prog_dirty = true;
 
@@ -1803,7 +1822,7 @@ a510_emit_storage_images(struct a510_cmd_buffer *cmd,
       for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
          int8_t is = pl->image_slot[s][b];
          if (is >= 0 && is < (int8_t)A510_MAX_IMAGES)
-            imgs[is] = ds->entries[b].image_view;
+            imgs[is] = a510_ds_entry(ds, b) ? a510_ds_entry(ds, b)->image_view : NULL;
       }
    }
 
@@ -1906,9 +1925,9 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
          int8_t ts = pl->tex_slot[s][b];
          int8_t ss = pl->samp_slot[s][b];
          if (ts >= 0 && ts < (int8_t)A510_MAX_TEXTURES)
-            views[ts] = ds->entries[b].image_view;
+            views[ts] = a510_ds_entry(ds, b) ? a510_ds_entry(ds, b)->image_view : NULL;
          if (ss >= 0 && ss < (int8_t)A510_MAX_SAMPLERS)
-            samps[ss] = ds->entries[b].sampler;
+            samps[ss] = a510_ds_entry(ds, b) ? a510_ds_entry(ds, b)->sampler : NULL;
       }
    }
 
@@ -1988,7 +2007,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ubo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+               const struct a510_descriptor_entry *e = a510_ds_entry(ds, b); if (!e) continue;
                ubo_iova[slot] = e->iova + dyn;
                ubo_range[slot] = e->whole_size
                                     ? (e->range > dyn ? (e->range - dyn) : 0ull)
@@ -2013,7 +2032,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ssbo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
                uint32_t dyn = cmd->gfx_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+               const struct a510_descriptor_entry *e = a510_ds_entry(ds, b); if (!e) continue;
                if (e->buffer)
                   a510_cmd_mark_written_mem(cmd, e->buffer->mem);
                ssbo_iova[slot] = e->iova + dyn;
@@ -2088,7 +2107,10 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             memcpy(&cbuf[base], (const uint8_t *)v->constant_data + r->start, MIN2(avail, dw * 4u));
             if (base + dw > max_dw) max_dw = base + dw;
          }
-      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && ubo_cpu[r->ubo.block]) {
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
+         /* Always use SS4_INDIRECT for UBOs: the GPU reads at draw time,
+          * not record time. This ensures correct data even if the UBO is
+          * filled after recording (e.g., via vkCmdUpdateBuffer). */
          uint64_t max_avail = (ubo_range[r->ubo.block] > r->start) ? (ubo_range[r->ubo.block] - r->start) : 0ull;
          uint32_t copy_bytes = (uint32_t)MIN2((uint64_t)bytes, max_avail);
          uint32_t dw = MIN2(DIV_ROUND_UP(bytes, 4u), 1024u - base);
@@ -2137,7 +2159,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
       uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
       if (bytes == 0u) continue;
       if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) continue;
-      if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && !ubo_cpu[r->ubo.block]) {
+      if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) { /* Always SS4_INDIRECT for UBOs */
          uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
          uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
          a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u);
@@ -2374,6 +2396,7 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
    if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
+   cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
 
    A510IbWriter *ib = &cmd->ib;
@@ -2409,6 +2432,7 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (!a510_cmd_ensure_space(cmd, 3072u))
       return;
 
+   cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
 
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;

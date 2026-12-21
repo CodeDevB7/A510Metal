@@ -794,9 +794,9 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             int8_t ts = pl->tex_slot[s][b];
             int8_t ss = pl->samp_slot[s][b];
             if (ts >= 0 && ts < (int8_t)A510_MAX_TEXTURES)
-               views[ts] = ds->entries[b].image_view;
+               views[ts] = a510_ds_entry(ds, b) ? a510_ds_entry(ds, b)->image_view : NULL;
             if (ss >= 0 && ss < (int8_t)A510_MAX_SAMPLERS)
-               samps[ss] = ds->entries[b].sampler;
+               samps[ss] = a510_ds_entry(ds, b) ? a510_ds_entry(ds, b)->sampler : NULL;
          }
       }
       if (pl->num_samplers > 0u) {
@@ -855,7 +855,7 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ubo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
                uint32_t dyn = cmd->compute_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+               const struct a510_descriptor_entry *e = a510_ds_entry(ds, b); if (!e) continue;
                ubo_iova[slot] = e->iova + dyn;
                ubo_range[slot] = e->whole_size
                                     ? (e->range > dyn ? (e->range - dyn) : 0ull)
@@ -880,7 +880,7 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             int8_t slot = pl->ssbo_slot[s][b];
             if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
                uint32_t dyn = cmd->compute_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+               const struct a510_descriptor_entry *e = a510_ds_entry(ds, b); if (!e) continue;
                if (e->buffer)
                   a510_cmd_mark_written_mem(cmd, e->buffer->mem);
                ssbo_iova[slot] = e->iova + dyn;
@@ -1087,6 +1087,14 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
    bool dirty_overflow = false;
    uint32_t total_dwords = 0u;
    uint32_t total_slices = 0u;
+   /* Aggregate per-command-buffer telemetry for io_diag */
+   uint32_t agg_draws = 0u;
+   uint32_t agg_b2d = 0u;
+   uint32_t agg_rp_w = 0u;
+   uint32_t agg_rp_h = 0u;
+   bool agg_rp_imp = false;
+   void *agg_rp_mapped = NULL;
+   uint64_t agg_rp_bytes = 0u;
    for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
       struct a510_cmd_buffer *cmd =
          container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
@@ -1098,6 +1106,15 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
                total_slices++;
             }
          }
+      }
+      agg_draws += cmd->draw_count;
+      agg_b2d += cmd->blit2d_count;
+      if (cmd->last_rp_w > agg_rp_w) {
+         agg_rp_w = cmd->last_rp_w;
+         agg_rp_h = cmd->last_rp_h;
+         agg_rp_imp = cmd->last_rp_imported;
+         agg_rp_mapped = cmd->last_rp_mapped;
+         agg_rp_bytes = cmd->last_rp_bytes;
       }
       if (cmd->dirty_import_overflow) {
          dirty_overflow = true;
@@ -1123,6 +1140,18 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
       dev->last_submit_slices = total_slices;
       if (total_dwords > dev->max_submit_dwords)
          dev->max_submit_dwords = total_dwords;
+
+      /* Capture io_diag telemetry for the first large frame */
+      if (agg_draws > 0u && !dev->io_diag_reported) {
+         dev->io_diag_draws = agg_draws;
+         dev->io_diag_b2d = agg_b2d;
+         dev->io_diag_w = agg_rp_w;
+         dev->io_diag_h = agg_rp_h;
+         dev->io_diag_imp = agg_rp_imp;
+         dev->io_diag_mapped = agg_rp_mapped;
+         dev->io_diag_bytes = agg_rp_bytes;
+         dev->io_diag_dirty = dirty_count;
+      }
 
       uint32_t note_words[NativeAdrenoNoteWords];
       uint32_t note_count = 0u;
@@ -1156,8 +1185,11 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
             if (slice_count == NativeAdrenoAbiMaxBuffers) {
                (void)a510_knl_note(&dev->knl, 0xA5100001u, note_words, note_count);
                rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
-               if (rc == 0 && fence > dev->last_submitted_fence)
-                  dev->last_submitted_fence = fence;
+               if (rc == 0 && fence > dev->last_submitted_fence) {
+                   dev->last_submitted_fence = fence;
+                   if (dev->io_diag_draws > 0u && !dev->io_diag_reported)
+                      dev->io_diag_fence = fence;
+                }
                slice_count = 0u;
                if (rc != 0)
                   break;
@@ -1167,8 +1199,11 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
       if (rc == 0 && slice_count > 0u) {
          (void)a510_knl_note(&dev->knl, 0xA5100001u, note_words, note_count);
          rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
-         if (rc == 0 && fence > dev->last_submitted_fence)
-            dev->last_submitted_fence = fence;
+         if (rc == 0 && fence > dev->last_submitted_fence) {
+             dev->last_submitted_fence = fence;
+             if (dev->io_diag_draws > 0u && !dev->io_diag_reported)
+                dev->io_diag_fence = fence;
+          }
       }
       simple_mtx_unlock(&dev->submit_mtx);
       if (rc != 0)

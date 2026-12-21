@@ -21,22 +21,50 @@ a510_CreateDescriptorSetLayout(VkDevice _device,
 
    uint32_t count = MIN2(pCreateInfo->bindingCount, A510_MAX_BINDINGS_PER_SET);
    layout->binding_count = count;
-   for (uint32_t i = 0u; i < count; ++i) {
-      layout->bindings[i].binding = pCreateInfo->pBindings[i].binding;
-      layout->bindings[i].type = pCreateInfo->pBindings[i].descriptorType;
-      layout->bindings[i].count = pCreateInfo->pBindings[i].descriptorCount;
-      layout->bindings[i].stages = pCreateInfo->pBindings[i].stageFlags;
-   }
-   /* Vulkan spec: pDynamicOffsets are ordered by ascending binding number. */
+   for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b)
+      layout->binding_to_idx[b] = -1;
+
+   /* Sort binding indices by ascending binding number (Vulkan dynamic offset order). */
+   uint32_t order[A510_MAX_BINDINGS_PER_SET];
+   for (uint32_t i = 0u; i < count; ++i)
+      order[i] = i;
    for (uint32_t i = 1u; i < count; ++i) {
-      struct a510_descriptor_binding key = layout->bindings[i];
+      uint32_t key = order[i];
       uint32_t j = i;
-      while (j > 0u && layout->bindings[j - 1u].binding > key.binding) {
-         layout->bindings[j] = layout->bindings[j - 1u];
+      while (j > 0u && pCreateInfo->pBindings[order[j - 1u]].binding > pCreateInfo->pBindings[key].binding) {
+         order[j] = order[j - 1u];
          j--;
       }
-      layout->bindings[j] = key;
+      order[j] = key;
    }
+
+   uint32_t entry_cursor = 0u;
+   for (uint32_t i = 0u; i < count; ++i) {
+      const VkDescriptorSetLayoutBinding *src = &pCreateInfo->pBindings[order[i]];
+      uint32_t cnt = src->descriptorCount;
+      uint32_t avail = (entry_cursor < A510_MAX_ENTRIES_PER_SET)
+                          ? (A510_MAX_ENTRIES_PER_SET - entry_cursor) : 0u;
+      uint32_t alloc_cnt = MIN2(cnt, avail);
+      layout->bindings[i].binding = src->binding;
+      layout->bindings[i].type = src->descriptorType;
+      layout->bindings[i].count = alloc_cnt;
+      layout->bindings[i].entry_offset = entry_cursor;
+      layout->bindings[i].stages = src->stageFlags;
+      layout->bindings[i].has_immutable_samplers = false;
+      if (src->binding < A510_MAX_BINDINGS_PER_SET)
+         layout->binding_to_idx[src->binding] = (int16_t)i;
+      if (src->pImmutableSamplers &&
+          (src->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
+           src->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
+         layout->bindings[i].has_immutable_samplers = true;
+         for (uint32_t e = 0u; e < alloc_cnt; ++e) {
+            VK_FROM_HANDLE(a510_sampler, samp, src->pImmutableSamplers[e]);
+            layout->immutable_samplers[entry_cursor + e] = samp;
+         }
+      }
+      entry_cursor += alloc_cnt;
+   }
+   layout->entry_count = entry_cursor;
 
    *pSetLayout = a510_descriptor_set_layout_to_handle(layout);
    return VK_SUCCESS;
@@ -94,32 +122,47 @@ a510_CreatePipelineLayout(VkDevice _device,
          continue;
       for (uint32_t i = 0u; i < sl->binding_count; ++i) {
          uint32_t b = sl->bindings[i].binding;
+         uint32_t cnt = MAX2(sl->bindings[i].count, 1u);
          if (b >= A510_MAX_BINDINGS_PER_SET)
             continue;
          VkDescriptorType dt = sl->bindings[i].type;
          if (dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
              dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
-            if (pl->num_ssbos < A510_MAX_SSBOS)
-               pl->ssbo_slot[s][b] = (int8_t)(pl->num_ssbos++);
+            if (pl->num_ssbos < A510_MAX_SSBOS) {
+               pl->ssbo_slot[s][b] = (int8_t)pl->num_ssbos;
+               pl->num_ssbos = MIN2(pl->num_ssbos + cnt, A510_MAX_SSBOS);
+            }
          } else if (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                     dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
-            if (pl->num_ubos < A510_MAX_UBOS)
-               pl->ubo_slot[s][b] = (int8_t)(pl->num_ubos++);
+            if (pl->num_ubos < A510_MAX_UBOS) {
+               pl->ubo_slot[s][b] = (int8_t)pl->num_ubos;
+               pl->num_ubos = MIN2(pl->num_ubos + cnt, A510_MAX_UBOS);
+            }
          } else if (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
-            if (pl->num_textures < A510_MAX_TEXTURES)
-               pl->tex_slot[s][b] = (int8_t)(pl->num_textures++);
-            if (pl->num_samplers < A510_MAX_SAMPLERS)
-               pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);
+            if (pl->num_textures < A510_MAX_TEXTURES) {
+               pl->tex_slot[s][b] = (int8_t)pl->num_textures;
+               pl->num_textures = MIN2(pl->num_textures + cnt, A510_MAX_TEXTURES);
+            }
+            if (pl->num_samplers < A510_MAX_SAMPLERS) {
+               pl->samp_slot[s][b] = (int8_t)pl->num_samplers;
+               pl->num_samplers = MIN2(pl->num_samplers + cnt, A510_MAX_SAMPLERS);
+            }
          } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
                     dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
-            if (pl->num_textures < A510_MAX_TEXTURES)
-               pl->tex_slot[s][b] = (int8_t)(pl->num_textures++);
+            if (pl->num_textures < A510_MAX_TEXTURES) {
+               pl->tex_slot[s][b] = (int8_t)pl->num_textures;
+               pl->num_textures = MIN2(pl->num_textures + cnt, A510_MAX_TEXTURES);
+            }
          } else if (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
-            if (pl->num_images < A510_MAX_IMAGES)
-               pl->image_slot[s][b] = (int8_t)(pl->num_images++);
+            if (pl->num_images < A510_MAX_IMAGES) {
+               pl->image_slot[s][b] = (int8_t)pl->num_images;
+               pl->num_images = MIN2(pl->num_images + cnt, A510_MAX_IMAGES);
+            }
          } else if (dt == VK_DESCRIPTOR_TYPE_SAMPLER) {
-            if (pl->num_samplers < A510_MAX_SAMPLERS)
-               pl->samp_slot[s][b] = (int8_t)(pl->num_samplers++);
+            if (pl->num_samplers < A510_MAX_SAMPLERS) {
+               pl->samp_slot[s][b] = (int8_t)pl->num_samplers;
+               pl->num_samplers = MIN2(pl->num_samplers + cnt, A510_MAX_SAMPLERS);
+            }
          }
       }
    }
@@ -198,6 +241,18 @@ a510_AllocateDescriptorSets(VkDevice _device,
       if (!set)
          return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
       set->layout = layout;
+      /* Pre-populate immutable samplers (Metal constexpr samplers) from layout! */
+      if (layout) {
+         for (uint32_t b = 0u; b < layout->binding_count; ++b) {
+            const struct a510_descriptor_binding *db = &layout->bindings[b];
+            for (uint32_t e = 0u; e < db->count && db->entry_offset + e < A510_MAX_ENTRIES_PER_SET; ++e) {
+               uint32_t idx = db->entry_offset + e;
+               set->entries[idx].type = db->type;
+               if (db->has_immutable_samplers)
+                  set->entries[idx].sampler = layout->immutable_samplers[idx];
+            }
+         }
+      }
       pDescriptorSets[i] = a510_descriptor_set_to_handle(set);
    }
    return VK_SUCCESS;
@@ -232,51 +287,82 @@ a510_UpdateDescriptorSets(VkDevice _device,
    for (uint32_t i = 0u; i < descriptorWriteCount; ++i) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
       VK_FROM_HANDLE(a510_descriptor_set, set, w->dstSet);
-      if (!set || w->dstBinding >= A510_MAX_BINDINGS_PER_SET)
+      if (!set || !set->layout)
          continue;
-      if ((w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
-           w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ||
-           w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-           w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) &&
-          w->pBufferInfo) {
-         VK_FROM_HANDLE(a510_buffer, buf, w->pBufferInfo[0].buffer);
-         if (!buf) {
-            memset(&set->entries[w->dstBinding], 0, sizeof(set->entries[w->dstBinding]));
-            set->entries[w->dstBinding].type = w->descriptorType;
-            continue;
+      const struct a510_descriptor_binding *db = a510_dsl_find_binding(set->layout, w->dstBinding);
+      if (!db)
+         continue;
+      for (uint32_t e = 0u; e < w->descriptorCount; ++e) {
+         uint32_t elem = w->dstArrayElement + e;
+         if (elem >= db->count)
+            break;
+         uint32_t idx = db->entry_offset + elem;
+         if (idx >= A510_MAX_ENTRIES_PER_SET)
+            break;
+         if ((w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+              w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ||
+              w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+              w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) &&
+             w->pBufferInfo) {
+            VK_FROM_HANDLE(a510_buffer, buf, w->pBufferInfo[e].buffer);
+            if (!buf) {
+               memset(&set->entries[idx], 0, sizeof(set->entries[idx]));
+               set->entries[idx].type = w->descriptorType;
+               continue;
+            }
+            uint64_t off = w->pBufferInfo[e].offset;
+            bool whole = (w->pBufferInfo[e].range == VK_WHOLE_SIZE);
+            uint64_t rng = vk_buffer_range(&buf->vk, off, w->pBufferInfo[e].range);
+            set->entries[idx].type = w->descriptorType;
+            set->entries[idx].buffer = buf;
+            set->entries[idx].buf_offset = off;
+            set->entries[idx].iova = buf->iova + off;
+            set->entries[idx].range = rng;
+            set->entries[idx].whole_size = whole;
+            set->entries[idx].cpu_ptr =
+               (buf->mem && buf->mem->mapped) ? ((uint8_t *)buf->mem->mapped + buf->mem_offset + off) : NULL;
+         } else if ((w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                     w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                     w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                     w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                     w->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) &&
+                    w->pImageInfo) {
+            VK_FROM_HANDLE(a510_image_view, iv, w->pImageInfo[e].imageView);
+            VK_FROM_HANDLE(a510_sampler, samp, w->pImageInfo[e].sampler);
+            set->entries[idx].type = w->descriptorType;
+            if (w->descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER)
+               set->entries[idx].image_view = iv;
+            if (db->has_immutable_samplers) {
+               set->entries[idx].sampler = set->layout->immutable_samplers[idx];
+            } else if (w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                       w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+               set->entries[idx].sampler = samp;
+            }
          }
-         uint64_t off = w->pBufferInfo[0].offset;
-         bool whole = (w->pBufferInfo[0].range == VK_WHOLE_SIZE);
-         uint64_t rng = vk_buffer_range(&buf->vk, off, w->pBufferInfo[0].range);
-         set->entries[w->dstBinding].type = w->descriptorType;
-         set->entries[w->dstBinding].buffer = buf;
-         set->entries[w->dstBinding].buf_offset = off;
-         set->entries[w->dstBinding].iova = buf->iova + off;
-         set->entries[w->dstBinding].range = rng;
-         set->entries[w->dstBinding].whole_size = whole;
-         set->entries[w->dstBinding].cpu_ptr =
-            (buf->mem && buf->mem->mapped) ? ((uint8_t *)buf->mem->mapped + buf->mem_offset + off) : NULL;
-      } else if ((w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
-                  w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
-                  w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-                  w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
-                  w->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) &&
-                 w->pImageInfo) {
-         VK_FROM_HANDLE(a510_image_view, iv, w->pImageInfo[0].imageView);
-         VK_FROM_HANDLE(a510_sampler, samp, w->pImageInfo[0].sampler);
-         set->entries[w->dstBinding].type = w->descriptorType;
-         set->entries[w->dstBinding].image_view = iv;
-         set->entries[w->dstBinding].sampler = samp;
       }
    }
    for (uint32_t i = 0u; i < descriptorCopyCount; ++i) {
       const VkCopyDescriptorSet *c = &pDescriptorCopies[i];
       VK_FROM_HANDLE(a510_descriptor_set, src, c->srcSet);
       VK_FROM_HANDLE(a510_descriptor_set, dst, c->dstSet);
-      if (!src || !dst ||
-          c->srcBinding >= A510_MAX_BINDINGS_PER_SET ||
-          c->dstBinding >= A510_MAX_BINDINGS_PER_SET)
+      if (!src || !dst || !src->layout || !dst->layout)
          continue;
-      dst->entries[c->dstBinding] = src->entries[c->srcBinding];
+      const struct a510_descriptor_binding *sdb = a510_dsl_find_binding(src->layout, c->srcBinding);
+      const struct a510_descriptor_binding *ddb = a510_dsl_find_binding(dst->layout, c->dstBinding);
+      if (!sdb || !ddb)
+         continue;
+      for (uint32_t e = 0u; e < c->descriptorCount; ++e) {
+         uint32_t se = c->srcArrayElement + e;
+         uint32_t de = c->dstArrayElement + e;
+         if (se >= sdb->count || de >= ddb->count)
+            break;
+         uint32_t si = sdb->entry_offset + se;
+         uint32_t di = ddb->entry_offset + de;
+         if (si >= A510_MAX_ENTRIES_PER_SET || di >= A510_MAX_ENTRIES_PER_SET)
+            break;
+         dst->entries[di] = src->entries[si];
+         if (ddb->has_immutable_samplers)
+            dst->entries[di].sampler = dst->layout->immutable_samplers[di];
+      }
    }
 }
