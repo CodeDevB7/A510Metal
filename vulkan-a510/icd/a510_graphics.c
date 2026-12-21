@@ -38,12 +38,25 @@ a510_CreateRenderPass2(VkDevice _device,
 
    rp->depth_attachment = VK_ATTACHMENT_UNUSED;
    if (pCreateInfo->subpassCount > 0u) {
-      const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[0];
-      rp->color_count = MIN2(sp->colorAttachmentCount, A510_MAX_COLOR_ATTACHMENTS);
+      /* Populate all subpasses for potential future multi-subpass support */
+      rp->subpass_count = MIN2(pCreateInfo->subpassCount, A510_MAX_SUBPASSES);
+      for (uint32_t sp_idx = 0u; sp_idx < rp->subpass_count; ++sp_idx) {
+         const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[sp_idx];
+         struct a510_rp_subpass *sub = &rp->subpasses[sp_idx];
+         sub->color_count = MIN2(sp->colorAttachmentCount, A510_MAX_COLOR_ATTACHMENTS);
+         for (uint32_t i = 0u; i < sub->color_count; ++i)
+            sub->color_attachments[i] = sp->pColorAttachments[i].attachment;
+         sub->depth_attachment = sp->pDepthStencilAttachment
+                                 ? sp->pDepthStencilAttachment->attachment
+                                 : VK_ATTACHMENT_UNUSED;
+      }
+      /* Default to subpass 0 for backward compatibility */
+      const VkSubpassDescription2 *sp0 = &pCreateInfo->pSubpasses[0];
+      rp->color_count = MIN2(sp0->colorAttachmentCount, A510_MAX_COLOR_ATTACHMENTS);
       for (uint32_t i = 0u; i < rp->color_count; ++i)
-         rp->color_attachments[i] = sp->pColorAttachments[i].attachment;
-      if (sp->pDepthStencilAttachment)
-         rp->depth_attachment = sp->pDepthStencilAttachment->attachment;
+         rp->color_attachments[i] = sp0->pColorAttachments[i].attachment;
+      if (sp0->pDepthStencilAttachment)
+         rp->depth_attachment = sp0->pDepthStencilAttachment->attachment;
    }
 
    *pRenderPass = a510_render_pass_to_handle(rp);
@@ -942,7 +955,9 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(a510_render_pass, rp, pRenderPassBegin->renderPass);
    VK_FROM_HANDLE(a510_framebuffer, fb, pRenderPassBegin->framebuffer);
-   (void)pSubpassBeginInfo;
+   cmd->subpass_idx = (pSubpassBeginInfo && rp && rp->subpass_count > 0u)
+                       ? MIN2(pSubpassBeginInfo->subpass, rp->subpass_count - 1u)
+                       : 0u;
 
    /* Support VK_KHR_imageless_framebuffer attachment override if present. */
    const VkRenderPassAttachmentBeginInfo *att_bi =
