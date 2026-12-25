@@ -550,14 +550,20 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
 {
    if (!a510_cmd_ensure_space(cmd, 128u))
       return;
+   cmd->blit2d_count++;
    A510IbWriter *ib = &cmd->ib;
    bool is_scale = ((sx2 - sx1) != (dx2 - dx1)) || ((sy2 - sy1) != (dy2 - dy1));
+   /* RB_2D_{SRC,DST}_SIZE.ARRAY_PITCH is a 16-bit field (shr=6, max 4,194,240 B).
+    * Single-slice 2D blits on 1920x1080 BGRA8 (8.3 MiB) overflow it if unclamped;
+    * match Mesa fd5_blitter.c emit_blit_buffer (.ARRAY_PITCH=128) when out of range. */
+   uint32_t sap = (src_array_pitch >= 128u && src_array_pitch <= (0xFFFFu << 6)) ? src_array_pitch : 128u;
+   uint32_t dap = (dst_array_pitch >= 128u && dst_array_pitch <= (0xFFFFu << 6)) ? dst_array_pitch : 128u;
 
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
    a510_emit_uche_invalidate(ib);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
 
-   /* Match Mesa fd5_blitter.c emit_setup (preserving A510 HBB=14 in TPL1_MODE_CNTL). */
+   /* Exact Mesa fd5_blitter.c emit_setup (preserving A510 HBB=14 in TPL1_MODE_CNTL). */
    a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
    a510_ib_push(ib, 0x00000008u);
    a510_ib_pkt4(ib, REG_A5XX_RB_2D_BLIT_CNTL, 1u);
@@ -570,8 +576,12 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, A5XX_RB_CNTL_BYPASS);
    a510_ib_pkt4(ib, REG_A5XX_RB_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000004u);
+   a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x0000000cu);
    a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x000004c4u);
+   a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000002u);
    a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
    a510_ib_push(ib, 0x00000181u);
 
@@ -585,7 +595,7 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
                     A5XX_RB_2D_SRC_INFO_COLOR_SWAP(sswap));
    a510_ib_addr(ib, src_iova);
    a510_ib_push(ib, A5XX_RB_2D_SRC_SIZE_PITCH(src_pitch) |
-                    A5XX_RB_2D_SRC_SIZE_ARRAY_PITCH(MAX2(src_array_pitch, 128u)));
+                    A5XX_RB_2D_SRC_SIZE_ARRAY_PITCH(sap));
    for (int i = 0; i < 5; ++i) a510_ib_push(ib, 0u);
 
    a510_ib_pkt4(ib, REG_A5XX_GRAS_2D_SRC_INFO, 1u);
@@ -599,7 +609,7 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
                     A5XX_RB_2D_DST_INFO_COLOR_SWAP(dswap));
    a510_ib_addr(ib, dst_iova);
    a510_ib_push(ib, A5XX_RB_2D_DST_SIZE_PITCH(dst_pitch) |
-                    A5XX_RB_2D_DST_SIZE_ARRAY_PITCH(MAX2(dst_array_pitch, 128u)));
+                    A5XX_RB_2D_DST_SIZE_ARRAY_PITCH(dap));
    for (int i = 0; i < 5; ++i) a510_ib_push(ib, 0u);
 
    a510_ib_pkt4(ib, REG_A5XX_GRAS_2D_DST_INFO, 1u);
@@ -619,6 +629,13 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
    a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
    a510_emit_uche_invalidate(ib);
+   /* Restore 3D/compute mode registers modified by BLIT2D setup */
+   a510_ib_pkt4(ib, REG_A5XX_RB_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000044u);
+   a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x0000001eu);
+   a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000001u);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
 }
 
@@ -630,6 +647,7 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
 {
    if (bytes == 0ull || !a510_cmd_ensure_space(cmd, 128u))
       return;
+   cmd->blit2d_count++;
    A510IbWriter *ib = &cmd->ib;
    /* Exact Mesa fd5_blitter.c emit_blit_buffer: copy up to (16 KiB - 64 B) per 2D blit
     * using RB5_R8_UNORM with 64-byte aligned base addresses and sshift/dshift X offsets. */
@@ -653,8 +671,12 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, A5XX_RB_CNTL_BYPASS);
    a510_ib_pkt4(ib, REG_A5XX_RB_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000004u);
+   a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x0000000cu);
    a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x000004c4u);
+   a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000002u);
    a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
    a510_ib_push(ib, 0x00000181u);
 
@@ -706,6 +728,12 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    }
    a510_emit_event_write(cmd, PC_CCU_FLUSH_COLOR_TS, true);
    a510_emit_uche_invalidate(ib);
+   a510_ib_pkt4(ib, REG_A5XX_RB_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000044u);
+   a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x0000001eu);
+   a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x00000001u);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
 }
 
@@ -935,7 +963,15 @@ a510_pack_clear_color(const struct a510_format_info *fi, const VkClearColorValue
       return;
    }
 
-   /* Float / UNORM / SNORM formats in canonical RGBA order (RB applies COLOR_SWAP on write). */
+   /* Float / UNORM / SNORM formats: apply COLOR_SWAP to RB_CLEAR_COLOR_DWn matching Mesa fd5_draw.c:135! */
+   VkClearColorValue sw = *c;
+   if (fi->swap == WXYZ) {
+      sw.float32[0] = c->float32[2];
+      sw.float32[1] = c->float32[1];
+      sw.float32[2] = c->float32[0];
+      sw.float32[3] = c->float32[3];
+   }
+   c = &sw;
    switch (fi->rb_fmt) {
    case RB5_R16G16B16A16_FLOAT:
       out_dw[0] = (uint32_t)_mesa_float_to_half(c->float32[0]) |

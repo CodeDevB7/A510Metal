@@ -65,6 +65,33 @@ a510_sync_move(struct vk_device *vk_dev, struct vk_sync *vk_dst, struct vk_sync 
    return VK_SUCCESS;
 }
 
+void
+a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
+{
+   if (!dev || dev->io_diag_reported || dev->io_diag_fence == 0ull || retired_fence < dev->io_diag_fence)
+      return;
+   dev->io_diag_reported = true;
+   uint32_t nz = 0u;
+   uint32_t first_px = 0u;
+   if (dev->io_diag_mapped && dev->io_diag_bytes >= 256ull) {
+      const uint32_t *px = (const uint32_t *)dev->io_diag_mapped;
+      uint64_t total_px = dev->io_diag_bytes / 4ull;
+      uint64_t step = total_px > 64ull ? (total_px / 64ull) : 1ull;
+      for (uint64_t i = 0ull; i < total_px && i < step * 64ull; i += step) {
+         uint32_t v = px[i];
+         if ((v & 0x00FFFFFFu) != 0u) {
+            if (nz == 0u) first_px = v;
+            nz++;
+         }
+      }
+   }
+   char msg[64];
+   snprintf(msg, sizeof(msg), "P A510 rp=%ux%u imp=%u d=%u dr=%u b2=%u nz=%u px=%x",
+            dev->io_diag_w, dev->io_diag_h, dev->io_diag_imp ? 1u : 0u,
+            dev->io_diag_dirty, dev->io_diag_draws, dev->io_diag_b2d, nz, first_px);
+   (void)a510_knl_report_text(&dev->knl, msg);
+}
+
 static VkResult
 a510_sync_wait(struct vk_device *vk_dev,
                struct vk_sync *vk_sync,
@@ -90,6 +117,7 @@ a510_sync_wait(struct vk_device *vk_dev,
    if (rc == 0) {
       sync->signaled = true;
       dev->wait_timeout_streak = 0u;
+      a510_maybe_report_io_diag(dev, sync->fence);
       return VK_SUCCESS;
    }
    if (rel_ns >= 50000000ull) {
@@ -134,9 +162,11 @@ static const struct vk_instance_extension_table a510_instance_extensions = {
 };
 
 static const struct vk_device_extension_table a510_device_extensions = {
-   .KHR_16bit_storage = true,
+   /* NOTE: Do NOT enable KHR_16bit_storage or KHR_buffer_device_address on Adreno 510!
+    * Mesa ir3_a4xx.c (gen5) hardcodes 32-bit ldgb/stgb (corrupting 16-bit SSBO shift=1)
+    * and has emit_intrinsic_{load,store}_global_ir3 == NULL. Disabling them lets
+    * metal2vulkan cleanly emit 32-bit SSBO/UBO accesses (BufferAccess::Floor). */
    .KHR_bind_memory2 = true,
-   .KHR_buffer_device_address = true,
    .KHR_create_renderpass2 = true,
    .KHR_dedicated_allocation = true,
    .KHR_descriptor_update_template = true,
@@ -215,8 +245,8 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
       .shaderCullDistance = true,
       .shaderInt16 = true,
       .shaderFloat16 = true,
-      .storageBuffer16BitAccess = true,
-      .uniformAndStorageBuffer16BitAccess = true,
+      .storageBuffer16BitAccess = false,
+      .uniformAndStorageBuffer16BitAccess = false,
       .fragmentStoresAndAtomics = true,
       .vertexPipelineStoresAndAtomics = true,
       .shaderStorageImageExtendedFormats = true,
@@ -245,7 +275,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
       .rasterizationOrderDepthAttachmentAccess = true,
       .rasterizationOrderStencilAttachmentAccess = true,
       .attachmentFeedbackLoopLayout = true,
-      .bufferDeviceAddress = true,
+      .bufferDeviceAddress = false,
       .samplerAnisotropy = true,
       .timelineSemaphore = true,
       .hostQueryReset = true,
@@ -274,20 +304,20 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
       .maxSamplerAllocationCount = 4096u,
       .bufferImageGranularity = 64u,
       .maxBoundDescriptorSets = A510_MAX_SETS,
-      .maxPerStageDescriptorSamplers = 16u,
+      .maxPerStageDescriptorSamplers = A510_MAX_SAMPLERS,
       .maxPerStageDescriptorUniformBuffers = A510_MAX_UBOS,
       .maxPerStageDescriptorStorageBuffers = A510_MAX_SSBOS,
-      .maxPerStageDescriptorSampledImages = 16u,
-      .maxPerStageDescriptorStorageImages = 8u,
+      .maxPerStageDescriptorSampledImages = A510_MAX_TEXTURES,
+      .maxPerStageDescriptorStorageImages = A510_MAX_IMAGES,
       .maxPerStageDescriptorInputAttachments = 8u,
       .maxPerStageResources = 128u,
-      .maxDescriptorSetSamplers = 64u,
-      .maxDescriptorSetUniformBuffers = 64u,
+      .maxDescriptorSetSamplers = A510_MAX_SAMPLERS,
+      .maxDescriptorSetUniformBuffers = A510_MAX_UBOS,
       .maxDescriptorSetUniformBuffersDynamic = 16u,
-      .maxDescriptorSetStorageBuffers = 64u,
+      .maxDescriptorSetStorageBuffers = A510_MAX_SSBOS,
       .maxDescriptorSetStorageBuffersDynamic = 16u,
-      .maxDescriptorSetSampledImages = 64u,
-      .maxDescriptorSetStorageImages = 32u,
+      .maxDescriptorSetSampledImages = A510_MAX_TEXTURES,
+      .maxDescriptorSetStorageImages = A510_MAX_IMAGES,
       .maxDescriptorSetInputAttachments = 8u,
       .maxVertexInputAttributes = 16u,
       .maxVertexInputBindings = 16u,
@@ -1020,6 +1050,13 @@ a510_AllocateMemory(VkDevice _device,
    }
 
    if (rc != 0) {
+      if (!dev->oom_reported) {
+         dev->oom_reported = true;
+         char msg[64];
+         snprintf(msg, sizeof(msg), "P A510 oom sz=%uKiB imp=%u rc=0x%x",
+                  (uint32_t)(size >> 10), mem->imported ? 1u : 0u, (unsigned)rc);
+         (void)a510_knl_report_text(&dev->knl, msg);
+      }
       vk_object_free(&dev->vk, pAllocator, mem);
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    }

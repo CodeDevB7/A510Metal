@@ -72,7 +72,15 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->gfx_restore_emitted = false;
    cmd->in_render_pass = false;
    cmd->render_pass = NULL;
+   cmd->subpass_idx = 0u;
    cmd->framebuffer = NULL;
+   cmd->draw_count = 0u;
+   cmd->blit2d_count = 0u;
+   cmd->last_rp_w = 0u;
+   cmd->last_rp_h = 0u;
+   cmd->last_rp_imported = false;
+   cmd->last_rp_mapped = NULL;
+   cmd->last_rp_bytes = 0ull;
    cmd->dirty_import_count = 0u;
    cmd->dirty_import_overflow = false;
 }
@@ -388,7 +396,7 @@ a510_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
       if (set_idx >= A510_MAX_SETS)
          continue;
       VK_FROM_HANDLE(a510_descriptor_set, ds, pDescriptorSets[i]);
-      uint32_t (*dyn_arr)[A510_MAX_BINDINGS_PER_SET] =
+      uint32_t (*dyn_arr)[A510_MAX_ENTRIES_PER_SET] =
          (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
             ? cmd->compute_dyn_offsets
             : cmd->gfx_dyn_offsets;
@@ -402,14 +410,16 @@ a510_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
       memset(dyn_arr[set_idx], 0, sizeof(dyn_arr[set_idx]));
       if (ds && ds->layout && dynamicOffsetCount > 0u && pDynamicOffsets) {
          for (uint32_t j = 0u; j < ds->layout->binding_count; ++j) {
-            VkDescriptorType dt = ds->layout->bindings[j].type;
-            uint32_t b = ds->layout->bindings[j].binding;
-            if ((dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
-                 dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) &&
-                dyn_cursor < dynamicOffsetCount) {
-               if (b < A510_MAX_BINDINGS_PER_SET)
-                  dyn_arr[set_idx][b] = pDynamicOffsets[dyn_cursor];
-               dyn_cursor++;
+            const struct a510_descriptor_binding *db = &ds->layout->bindings[j];
+            if (db->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                db->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+               uint32_t cnt = MAX2(db->count, 1u);
+               for (uint32_t e = 0u; e < cnt && dyn_cursor < dynamicOffsetCount; ++e) {
+                  uint32_t idx = db->entry_offset + e;
+                  if (idx < A510_MAX_ENTRIES_PER_SET)
+                     dyn_arr[set_idx][idx] = pDynamicOffsets[dyn_cursor];
+                  dyn_cursor++;
+               }
             }
          }
       }
@@ -548,10 +558,12 @@ a510_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount
 
       for (uint32_t ai = 0u; ai < attachmentCount; ++ai) {
          const VkClearAttachment *ca = &pAttachments[ai];
+         const struct a510_rp_subpass *sp =
+            &rp->subpasses[MIN2(cmd->subpass_idx, rp->subpass_count ? rp->subpass_count - 1u : 0u)];
          if (ca->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
-            if (ca->colorAttachment >= rp->color_count)
+            if (ca->colorAttachment >= sp->color_count)
                continue;
-            uint32_t att = rp->color_attachments[ca->colorAttachment];
+            uint32_t att = sp->color_attachments[ca->colorAttachment];
             if (att == VK_ATTACHMENT_UNUSED || att >= fb->attachment_count || !fb->attachments[att])
                continue;
             uint32_t clear_dw[4] = { 0 };
@@ -567,10 +579,10 @@ a510_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount
             a510_ib_push(ib, clear_dw[3]);
             a510_emit_event_write(cmd, CCU_RESOLVE, true);
          } else if ((ca->aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
-                    rp->depth_attachment != VK_ATTACHMENT_UNUSED &&
-                    rp->depth_attachment < fb->attachment_count &&
-                    fb->attachments[rp->depth_attachment]) {
-            struct a510_image_view *zs = fb->attachments[rp->depth_attachment];
+                    sp->depth_attachment != VK_ATTACHMENT_UNUSED &&
+                    sp->depth_attachment < fb->attachment_count &&
+                    fb->attachments[sp->depth_attachment]) {
+            struct a510_image_view *zs = fb->attachments[sp->depth_attachment];
             if (zs->fmt.depth_fmt != DEPTH5_32) {
                uint32_t zval = 0u;
                if (zs->fmt.depth_fmt == DEPTH5_16) {
@@ -779,6 +791,10 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       cmd->compute_prog_dirty = false;
    }
 
+   uint32_t cs_min_const_vec4 = align(pipe->push_const_dwords, 16u) / 4u;
+   uint32_t cs_imm_end_vec4 = cs->allocs.max_const_offset_vec4 + DIV_ROUND_UP(v->imm_state.count, 4u);
+   uint32_t cs_constlen_vec4 = align(MAX2(v->constlen, MAX2(cs_min_const_vec4, MAX2(cs_imm_end_vec4, 4u))), 4u);
+
    /* Upload compute textures & samplers (SB4_CS_TEX) + TPL1_CS_TEX_COUNT */
    struct a510_pipeline_layout *pl = cmd->compute_layout ? cmd->compute_layout : pipe->layout;
    uint32_t cs_total_tex = pl ? pl->num_textures : 0u;
@@ -789,14 +805,24 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       struct a510_sampler *samps[A510_MAX_SAMPLERS] = { 0 };
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
          struct a510_descriptor_set *ds = cmd->sets[s];
-         if (!ds) continue;
-         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
-            int8_t ts = pl->tex_slot[s][b];
-            int8_t ss = pl->samp_slot[s][b];
-            if (ts >= 0 && ts < (int8_t)A510_MAX_TEXTURES)
-               views[ts] = ds->entries[b].image_view;
-            if (ss >= 0 && ss < (int8_t)A510_MAX_SAMPLERS)
-               samps[ss] = ds->entries[b].sampler;
+         const struct a510_descriptor_set_layout *sl = (ds && ds->layout) ? ds->layout : pl->sets[s];
+         if (!sl) continue;
+         for (uint32_t bi = 0u; bi < sl->binding_count; ++bi) {
+            const struct a510_descriptor_binding *db = &sl->bindings[bi];
+            if (db->binding >= A510_MAX_BINDINGS_PER_SET) continue;
+            int8_t ts = pl->tex_slot[s][db->binding];
+            int8_t ss = pl->samp_slot[s][db->binding];
+            for (uint32_t e = 0u; e < db->count && db->entry_offset + e < A510_MAX_ENTRIES_PER_SET; ++e) {
+               uint32_t idx = db->entry_offset + e;
+               if (ds && ts >= 0 && (uint32_t)ts + e < A510_MAX_TEXTURES)
+                  views[(uint32_t)ts + e] = ds->entries[idx].image_view;
+               if (ss >= 0 && (uint32_t)ss + e < A510_MAX_SAMPLERS) {
+                  struct a510_sampler *smp = ds ? ds->entries[idx].sampler : NULL;
+                  if (!smp && db->has_immutable_samplers)
+                     smp = sl->immutable_samplers[idx];
+                  samps[(uint32_t)ss + e] = smp;
+               }
+            }
          }
       }
       if (pl->num_samplers > 0u) {
@@ -850,12 +876,18 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
    if (pl && pl->num_ubos > 0u) {
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
          struct a510_descriptor_set *ds = cmd->sets[s];
-         if (!ds) continue;
-         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
-            int8_t slot = pl->ubo_slot[s][b];
-            if (slot >= 0 && slot < (int8_t)A510_MAX_UBOS) {
-               uint32_t dyn = cmd->compute_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+         if (!ds || !ds->layout) continue;
+         for (uint32_t bi = 0u; bi < ds->layout->binding_count; ++bi) {
+            const struct a510_descriptor_binding *db = &ds->layout->bindings[bi];
+            if (db->binding >= A510_MAX_BINDINGS_PER_SET) continue;
+            int8_t base_slot = pl->ubo_slot[s][db->binding];
+            if (base_slot < 0) continue;
+            for (uint32_t elem = 0u; elem < db->count && db->entry_offset + elem < A510_MAX_ENTRIES_PER_SET; ++elem) {
+               uint32_t slot = (uint32_t)base_slot + elem;
+               if (slot >= A510_MAX_UBOS) break;
+               uint32_t idx = db->entry_offset + elem;
+               uint32_t dyn = cmd->compute_dyn_offsets[s][idx];
+               const struct a510_descriptor_entry *e = &ds->entries[idx];
                ubo_iova[slot] = e->iova + dyn;
                ubo_range[slot] = e->whole_size
                                     ? (e->range > dyn ? (e->range - dyn) : 0ull)
@@ -874,13 +906,19 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       uint32_t ssbo_size[A510_MAX_SSBOS] = { 0 };
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
          struct a510_descriptor_set *ds = cmd->sets[s];
-         if (!ds)
+         if (!ds || !ds->layout)
             continue;
-         for (uint32_t b = 0u; b < A510_MAX_BINDINGS_PER_SET; ++b) {
-            int8_t slot = pl->ssbo_slot[s][b];
-            if (slot >= 0 && slot < (int8_t)A510_MAX_SSBOS) {
-               uint32_t dyn = cmd->compute_dyn_offsets[s][b];
-               const struct a510_descriptor_entry *e = &ds->entries[b];
+         for (uint32_t bi = 0u; bi < ds->layout->binding_count; ++bi) {
+            const struct a510_descriptor_binding *db = &ds->layout->bindings[bi];
+            if (db->binding >= A510_MAX_BINDINGS_PER_SET) continue;
+            int8_t base_slot = pl->ssbo_slot[s][db->binding];
+            if (base_slot < 0) continue;
+            for (uint32_t elem = 0u; elem < db->count && db->entry_offset + elem < A510_MAX_ENTRIES_PER_SET; ++elem) {
+               uint32_t slot = (uint32_t)base_slot + elem;
+               if (slot >= A510_MAX_SSBOS) break;
+               uint32_t idx = db->entry_offset + elem;
+               uint32_t dyn = cmd->compute_dyn_offsets[s][idx];
+               const struct a510_descriptor_entry *e = &ds->entries[idx];
                if (e->buffer)
                   a510_cmd_mark_written_mem(cmd, e->buffer->mem);
                ssbo_iova[slot] = e->iova + dyn;
@@ -945,10 +983,12 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       }
    }
 
-   /* Lowered UBO ranges & shader constant_data */
+   /* Lowered shader constant_data (and unaligned UBO fallback only; aligned UBOs use GPU SS4_INDIRECT below
+    * so vkCmdUpdateBuffer / vkCmdCopyBuffer / late CPU UBO updates are never stale at record time). */
    for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
       const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
-      uint32_t base = (r->offset / 16u) * 4u;
+      uint32_t dst_vec4 = r->offset / 16u;
+      uint32_t base = dst_vec4 * 4u;
       uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
       if (bytes == 0u || base >= 1024u) continue;
       if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) {
@@ -958,13 +998,16 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
             memcpy(&cbuf[base], (const uint8_t *)v->constant_data + r->start, MIN2(avail, dw * 4u));
             if (base + dw > max_dw) max_dw = base + dw;
          }
-      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && ubo_cpu[r->ubo.block]) {
-         uint64_t max_avail = (ubo_range[r->ubo.block] > r->start) ? (ubo_range[r->ubo.block] - r->start) : 0ull;
-         uint32_t copy_bytes = (uint32_t)MIN2((uint64_t)bytes, max_avail);
-         uint32_t dw = MIN2(DIV_ROUND_UP(bytes, 4u), 1024u - base);
-         if (copy_bytes > 0u)
-            memcpy(&cbuf[base], (const uint8_t *)ubo_cpu[r->ubo.block] + r->start, MIN2(copy_bytes, dw * 4u));
-         if (base + dw > max_dw) max_dw = base + dw;
+      } else if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
+         uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
+         if (((dst_vec4 & 3u) != 0u || (src_addr & 0xFull) != 0ull) && ubo_cpu[r->ubo.block]) {
+            uint64_t max_avail = (ubo_range[r->ubo.block] > r->start) ? (ubo_range[r->ubo.block] - r->start) : 0ull;
+            uint32_t copy_bytes = (uint32_t)MIN2((uint64_t)bytes, max_avail);
+            uint32_t dw = MIN2(DIV_ROUND_UP(bytes, 4u), 1024u - base);
+            if (copy_bytes > 0u)
+               memcpy(&cbuf[base], (const uint8_t *)ubo_cpu[r->ubo.block] + r->start, MIN2(copy_bytes, dw * 4u));
+            if (base + dw > max_dw) max_dw = base + dw;
+         }
       }
    }
 
@@ -995,20 +1038,26 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_emit_cs_load_state_const(&cmd->ib, 0u, cbuf, max_dw);
    }
 
-   /* Fallback GPU-side indirect load for any non-CPU-mapped UBO range */
+   /* GPU-side indirect load (SS4_INDIRECT, matching Mesa fd5_emit_const_bo) for all aligned UBO ranges. */
    for (uint32_t i = 0u; i < cs->ubo_state.num_enabled; ++i) {
       const struct ir3_ubo_range *r = &cs->ubo_state.range[i];
       uint32_t dst_vec4 = r->offset / 16u;
       uint32_t bytes = (r->end > r->start) ? (r->end - r->start) : 0u;
-      if (bytes == 0u) continue;
+      if (bytes == 0u || dst_vec4 >= cs_constlen_vec4) continue;
       if (cs->consts_ubo.idx >= 0 && r->ubo.block == (uint32_t)cs->consts_ubo.idx) continue;
-      if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block] && !ubo_cpu[r->ubo.block]) {
-         uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
+      if (r->ubo.block < A510_MAX_UBOS && ubo_iova[r->ubo.block]) {
          uint64_t src_addr = ubo_iova[r->ubo.block] + r->start;
-         a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
-         a510_ib_push(&cmd->ib, A510_LS4_0(dst_vec4, A510_SS4_INDIRECT, A510_SB4_CS_SHADER, units));
-         a510_ib_push(&cmd->ib, A510_ST4_CONSTANTS | ((uint32_t)(src_addr & 0xFFFFFFFCull)));
-         a510_ib_push(&cmd->ib, (uint32_t)(src_addr >> 32));
+         if ((dst_vec4 & 3u) == 0u && (src_addr & 0xFull) == 0ull) {
+            uint32_t units = align(DIV_ROUND_UP(bytes, 16u), 4u);
+            if (dst_vec4 + units > cs_constlen_vec4)
+               units = (cs_constlen_vec4 - dst_vec4) & ~3u;
+            if (units > 0u) {
+               a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u);
+               a510_ib_push(&cmd->ib, A510_LS4_0(dst_vec4, A510_SS4_INDIRECT, A510_SB4_CS_SHADER, units));
+               a510_ib_push(&cmd->ib, A510_ST4_CONSTANTS | ((uint32_t)(src_addr & 0xFFFFFFFCull)));
+               a510_ib_push(&cmd->ib, (uint32_t)(src_addr >> 32));
+            }
+         }
       }
    }
 }
@@ -1170,6 +1219,24 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
          if (rc == 0 && fence > dev->last_submitted_fence)
             dev->last_submitted_fence = fence;
       }
+      if (rc == 0 && fence != 0ull && !dev->io_diag_reported && dev->io_diag_fence == 0ull) {
+         for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
+            struct a510_cmd_buffer *cmd =
+               container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
+            if (cmd->last_rp_w >= 512u || cmd->last_rp_h >= 512u) {
+               dev->io_diag_fence = fence;
+               dev->io_diag_w = cmd->last_rp_w;
+               dev->io_diag_h = cmd->last_rp_h;
+               dev->io_diag_imp = cmd->last_rp_imported;
+               dev->io_diag_dirty = dirty_overflow ? 99u : dirty_count;
+               dev->io_diag_draws = cmd->draw_count;
+               dev->io_diag_b2d = cmd->blit2d_count;
+               dev->io_diag_mapped = cmd->last_rp_mapped;
+               dev->io_diag_bytes = cmd->last_rp_bytes;
+               break;
+            }
+         }
+      }
       simple_mtx_unlock(&dev->submit_mtx);
       if (rc != 0)
          return vk_queue_set_lost(&q->vk, "a510_knl_submit_ibs failed: %d", rc);
@@ -1182,8 +1249,8 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
          as->fence = fence;
          as->signaled = (fence == 0u);
       } else {
-         if (fence)
-            (void)a510_knl_wait_fence(&dev->knl, fence, 5000000000ull);
+         if (fence && a510_knl_wait_fence(&dev->knl, fence, 5000000000ull) == 0)
+            a510_maybe_report_io_diag(dev, fence);
          (void)vk_sync_signal(&dev->vk, s, submit->signals[i].signal_value);
       }
    }
