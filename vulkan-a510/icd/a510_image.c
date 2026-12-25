@@ -6,6 +6,7 @@
 
 #include "util/half_float.h"
 #include "vk_alloc.h"
+#include "vk_util.h"
 
 /* ---------- Format Mapping Table (Vulkan -> Adreno 510 RB / TEX / VFD / Depth) ---------- */
 
@@ -250,13 +251,60 @@ a510_CreateImage(VkDevice _device,
    img->usage = pCreateInfo->usage;
    img->fmt = a510_get_format_info(img->format);
 
+   /* Support VK_EXT_image_drm_format_modifier (DRM_FORMAT_MOD_LINEAR = 0) so metal2vulkan
+    * can bind IOSurfaces with explicit padded bytesPerRow directly in-place without shadows! */
+   uint32_t explicit_pitch = 0u;
+   uint32_t explicit_array_pitch = 0u;
+   if (pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+      const VkImageDrmFormatModifierExplicitCreateInfoEXT *drm_exp =
+         vk_find_struct_const(pCreateInfo->pNext, IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);
+      const VkImageDrmFormatModifierListCreateInfoEXT *drm_list =
+         vk_find_struct_const(pCreateInfo->pNext, IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
+      if (drm_exp) {
+         if (drm_exp->drmFormatModifier != 0ull || drm_exp->drmFormatModifierPlaneCount != 1u ||
+             !drm_exp->pPlaneLayouts) {
+            vk_object_free(&dev->vk, pAllocator, img);
+            return vk_error(dev, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+         }
+         const VkSubresourceLayout *pl = &drm_exp->pPlaneLayouts[0];
+         uint32_t min_pitch = img->extent.width * (uint32_t)img->fmt.cpp;
+         if (pl->offset != 0ull || pl->rowPitch < min_pitch || (pl->rowPitch & 63ull) != 0ull) {
+            vk_object_free(&dev->vk, pAllocator, img);
+            return vk_error(dev, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+         }
+         explicit_pitch = (uint32_t)pl->rowPitch;
+         if (img->array_layers > 1u) {
+            uint64_t min_slice = (uint64_t)explicit_pitch * img->extent.height * img->extent.depth;
+            if (pl->arrayPitch < min_slice || (pl->arrayPitch & 4095ull) != 0ull) {
+               vk_object_free(&dev->vk, pAllocator, img);
+               return vk_error(dev, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+            }
+            explicit_array_pitch = (uint32_t)pl->arrayPitch;
+         }
+      } else if (drm_list) {
+         bool has_linear = false;
+         for (uint32_t i = 0u; i < drm_list->drmFormatModifierCount; ++i) {
+            if (drm_list->pDrmFormatModifiers[i] == 0ull) {
+               has_linear = true;
+               break;
+            }
+         }
+         if (!has_linear) {
+            vk_object_free(&dev->vk, pAllocator, img);
+            return vk_error(dev, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+         }
+      }
+   }
+
    /* Compute linear 64-byte row-aligned mip chain (compatible with Adreno 510 RB, TP, BLIT2D, IOSurface). */
    uint32_t off = 0u;
    for (uint32_t lvl = 0u; lvl < img->mip_levels; ++lvl) {
       uint32_t w = MAX2(img->extent.width >> lvl, 1u);
       uint32_t h = MAX2(img->extent.height >> lvl, 1u);
       uint32_t d = MAX2(img->extent.depth >> lvl, 1u);
-      uint32_t pitch = align(w * (uint32_t)img->fmt.cpp, 64u);
+      uint32_t pitch = (lvl == 0u && explicit_pitch != 0u)
+                          ? explicit_pitch
+                          : align(w * (uint32_t)img->fmt.cpp, 64u);
       uint32_t sz = align(pitch * h * d, 64u);
       img->mips[lvl].offset = off;
       img->mips[lvl].pitch = pitch;
@@ -265,10 +313,29 @@ a510_CreateImage(VkDevice _device,
       img->mips[lvl].height = h;
       off += sz;
    }
-   img->layer_stride = align(off, 4096u);
-   img->total_size = align64((uint64_t)img->layer_stride * (uint64_t)img->array_layers, 4096ull);
+   if (explicit_array_pitch != 0u) {
+      img->layer_stride = explicit_array_pitch;
+      img->total_size = (uint64_t)img->layer_stride * (uint64_t)img->array_layers;
+   } else if (img->array_layers > 1u) {
+      img->layer_stride = align(off, 4096u);
+      img->total_size = (uint64_t)img->layer_stride * (uint64_t)img->array_layers;
+   } else {
+      img->layer_stride = align(off, 64u);
+      img->total_size = (uint64_t)img->layer_stride;
+   }
 
    *pImage = a510_image_to_handle(img);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetImageDrmFormatModifierPropertiesEXT(VkDevice _device,
+                                            VkImage _image,
+                                            VkImageDrmFormatModifierPropertiesEXT *pProperties)
+{
+   (void)_device;
+   (void)_image;
+   pProperties->drmFormatModifier = 0ull; /* DRM_FORMAT_MOD_LINEAR */
    return VK_SUCCESS;
 }
 
@@ -290,8 +357,8 @@ a510_GetImageMemoryRequirements2(VkDevice _device,
    (void)_device;
    VK_FROM_HANDLE(a510_image, img, pInfo->image);
    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements){
-      .size = img->total_size ? img->total_size : 4096ull,
-      .alignment = 4096ull,
+      .size = img->total_size ? img->total_size : 64ull,
+      .alignment = 64ull,
       .memoryTypeBits = 1u,
    };
 }
@@ -434,7 +501,7 @@ a510_CreateImageView(VkDevice _device,
       A5XX_TEX_CONST_2_PITCH(iv->pitch) |
       A5XX_TEX_CONST_2_TYPE(a510_tex_type(iv->view_type));
 
-   iv->texconst[3] = A5XX_TEX_CONST_3_ARRAY_PITCH(iv->layer_stride);
+   iv->texconst[3] = A5XX_TEX_CONST_3_ARRAY_PITCH(align(iv->layer_stride, 4096u));
    /* texconst[4..5] filled with live image->iova + iv->offset at draw time */
    iv->texconst[5] = A5XX_TEX_CONST_5_DEPTH(
       (iv->view_type == VK_IMAGE_VIEW_TYPE_3D)
@@ -548,7 +615,7 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
                        uint32_t dx1, uint32_t dy1, uint32_t dx2, uint32_t dy2,
                        bool linear_filter)
 {
-   if (!a510_cmd_ensure_space(cmd, 128u))
+   if (!a510_cmd_ensure_space(cmd, 512u))
       return;
    cmd->blit2d_count++;
    A510IbWriter *ib = &cmd->ib;
@@ -559,11 +626,20 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
    uint32_t sap = (src_array_pitch >= 128u && src_array_pitch <= (0xFFFFu << 6)) ? src_array_pitch : 128u;
    uint32_t dap = (dst_array_pitch >= 128u && dst_array_pitch <= (0xFFFFu << 6)) ? dst_array_pitch : 128u;
 
+   /* Exact Mesa fd5_emit_sysmem_prep(nondraw=true) + fd5_blitter.c emit_setup!
+    * Transfer-only command buffers have not run BeginRenderPass, so restore + BYPASS CCU is required. */
+   a510_emit_restore_state(cmd);
+   a510_emit_event_write(cmd, PC_CCU_INVALIDATE_COLOR, false);
+   uint32_t sp_cores = cmd->device->pdev->dev_info.num_sp_cores;
+   uint32_t pwr_cntl = sp_cores > 0u ? (sp_cores - 1u) : 1u;
+   a510_ib_pkt4(ib, REG_A5XX_PC_POWER_CNTL, 1u);
+   a510_ib_push(ib, pwr_cntl);
+   a510_ib_pkt4(ib, REG_A5XX_VFD_POWER_CNTL, 1u);
+   a510_ib_push(ib, pwr_cntl);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
-   a510_emit_uche_invalidate(ib);
-   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_ib_pkt4(ib, REG_A5XX_RB_CCU_CNTL, 1u);
+   a510_ib_push(ib, 0x10000000u); /* BYPASS */
 
-   /* Exact Mesa fd5_blitter.c emit_setup (preserving A510 HBB=14 in TPL1_MODE_CNTL). */
    a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
    a510_ib_push(ib, 0x00000008u);
    a510_ib_pkt4(ib, REG_A5XX_RB_2D_BLIT_CNTL, 1u);
@@ -579,7 +655,7 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
    a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x0000000cu);
    a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
-   a510_ib_push(ib, 0x000004c4u);
+   a510_ib_push(ib, 0x000002c4u); /* A510 HBB=14 (0x80) + BLIT2D mode (0x244, matching fd5_blitter 0x344) */
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000002u);
    a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
@@ -634,6 +710,8 @@ a510_emit_2d_blit_rect(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0x00000044u);
    a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x0000001eu);
+   a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x000004c4u);
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000001u);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
@@ -645,7 +723,7 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
                          uint64_t dst_iova,
                          uint64_t bytes)
 {
-   if (bytes == 0ull || !a510_cmd_ensure_space(cmd, 128u))
+   if (bytes == 0ull || !a510_cmd_ensure_space(cmd, 512u))
       return;
    cmd->blit2d_count++;
    A510IbWriter *ib = &cmd->ib;
@@ -655,9 +733,17 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    uint32_t sshift = (uint32_t)(src_iova & 0x3full);
    uint32_t dshift = (uint32_t)(dst_iova & 0x3full);
 
+   a510_emit_restore_state(cmd);
+   a510_emit_event_write(cmd, PC_CCU_INVALIDATE_COLOR, false);
+   uint32_t sp_cores = cmd->device->pdev->dev_info.num_sp_cores;
+   uint32_t pwr_cntl = sp_cores > 0u ? (sp_cores - 1u) : 1u;
+   a510_ib_pkt4(ib, REG_A5XX_PC_POWER_CNTL, 1u);
+   a510_ib_push(ib, pwr_cntl);
+   a510_ib_pkt4(ib, REG_A5XX_VFD_POWER_CNTL, 1u);
+   a510_ib_push(ib, pwr_cntl);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
-   a510_emit_uche_invalidate(ib);
-   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+   a510_ib_pkt4(ib, REG_A5XX_RB_CCU_CNTL, 1u);
+   a510_ib_push(ib, 0x10000000u); /* BYPASS */
 
    a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_CNTL, 1u);
    a510_ib_push(ib, 0x00000008u);
@@ -674,7 +760,7 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x0000000cu);
    a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
-   a510_ib_push(ib, 0x000004c4u);
+   a510_ib_push(ib, 0x000002c4u);
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000002u);
    a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
@@ -732,6 +818,8 @@ a510_emit_2d_buffer_copy(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0x00000044u);
    a510_ib_pkt4(ib, REG_A5XX_SP_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x0000001eu);
+   a510_ib_pkt4(ib, REG_A5XX_TPL1_MODE_CNTL, 1u);
+   a510_ib_push(ib, 0x000004c4u);
    a510_ib_pkt4(ib, REG_A5XX_HLSQ_MODE_CNTL, 1u);
    a510_ib_push(ib, 0x00000001u);
    a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);

@@ -78,6 +78,7 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->blit2d_count = 0u;
    cmd->last_rp_w = 0u;
    cmd->last_rp_h = 0u;
+   cmd->last_rp_pitch = 0u;
    cmd->last_rp_imported = false;
    cmd->last_rp_mapped = NULL;
    cmd->last_rp_bytes = 0ull;
@@ -1219,20 +1220,25 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
          if (rc == 0 && fence > dev->last_submitted_fence)
             dev->last_submitted_fence = fence;
       }
-      if (rc == 0 && fence != 0ull && !dev->io_diag_reported && dev->io_diag_fence == 0ull) {
+      if (rc == 0 && fence != 0ull) {
          for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
             struct a510_cmd_buffer *cmd =
                container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
             if (cmd->last_rp_w >= 512u || cmd->last_rp_h >= 512u) {
-               dev->io_diag_fence = fence;
-               dev->io_diag_w = cmd->last_rp_w;
-               dev->io_diag_h = cmd->last_rp_h;
-               dev->io_diag_imp = cmd->last_rp_imported;
-               dev->io_diag_dirty = dirty_overflow ? 99u : dirty_count;
-               dev->io_diag_draws = cmd->draw_count;
-               dev->io_diag_b2d = cmd->blit2d_count;
-               dev->io_diag_mapped = cmd->last_rp_mapped;
-               dev->io_diag_bytes = cmd->last_rp_bytes;
+               dev->io_diag_rp_count++;
+               if ((dev->io_diag_rp_count == 1u || dev->io_diag_rp_count == 12u) &&
+                   dev->io_diag_fence == 0ull) {
+                  dev->io_diag_fence = fence;
+                  dev->io_diag_w = cmd->last_rp_w;
+                  dev->io_diag_h = cmd->last_rp_h;
+                  dev->io_diag_pitch = cmd->last_rp_pitch;
+                  dev->io_diag_imp = cmd->last_rp_imported;
+                  dev->io_diag_dirty = dirty_overflow ? 99u : dirty_count;
+                  dev->io_diag_draws = cmd->draw_count;
+                  dev->io_diag_b2d = cmd->blit2d_count;
+                  dev->io_diag_mapped = cmd->last_rp_mapped;
+                  dev->io_diag_bytes = cmd->last_rp_bytes;
+               }
                break;
             }
          }

@@ -1023,6 +1023,7 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
                if (s == 0u && c == 0u && (fb->width >= 512u || fb->height >= 512u)) {
                   cmd->last_rp_w = fb->width;
                   cmd->last_rp_h = fb->height;
+                  cmd->last_rp_pitch = fb->attachments[att]->pitch;
                   cmd->last_rp_imported = (im->mem && im->mem->imported);
                   cmd->last_rp_mapped = im->mem ? im->mem->mapped : NULL;
                   cmd->last_rp_bytes = im->total_size;

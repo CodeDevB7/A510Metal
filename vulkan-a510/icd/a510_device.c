@@ -68,9 +68,10 @@ a510_sync_move(struct vk_device *vk_dev, struct vk_sync *vk_dst, struct vk_sync 
 void
 a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
 {
-   if (!dev || dev->io_diag_reported || dev->io_diag_fence == 0ull || retired_fence < dev->io_diag_fence)
+   if (!dev || dev->io_diag_fence == 0ull || retired_fence < dev->io_diag_fence)
       return;
-   dev->io_diag_reported = true;
+   dev->io_diag_fence = 0ull;
+   dev->io_diag_reports_sent++;
    uint32_t nz = 0u;
    uint32_t first_px = 0u;
    if (dev->io_diag_mapped && dev->io_diag_bytes >= 256ull) {
@@ -86,9 +87,10 @@ a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
       }
    }
    char msg[64];
-   snprintf(msg, sizeof(msg), "P A510 rp=%ux%u imp=%u d=%u dr=%u b2=%u nz=%u px=%x",
-            dev->io_diag_w, dev->io_diag_h, dev->io_diag_imp ? 1u : 0u,
-            dev->io_diag_dirty, dev->io_diag_draws, dev->io_diag_b2d, nz, first_px);
+   snprintf(msg, sizeof(msg), "P A510 rp#%u %ux%u p=%u i=%u d=%u dr=%u b2=%u nz=%u px=%x",
+            dev->io_diag_rp_count, dev->io_diag_w, dev->io_diag_h, dev->io_diag_pitch,
+            dev->io_diag_imp ? 1u : 0u, dev->io_diag_dirty, dev->io_diag_draws,
+            dev->io_diag_b2d, nz, first_px);
    (void)a510_knl_report_text(&dev->knl, msg);
 }
 
@@ -173,6 +175,7 @@ static const struct vk_device_extension_table a510_device_extensions = {
    .KHR_device_group = true,
    .KHR_driver_properties = true,
    .KHR_external_memory = true,
+   .KHR_external_memory_fd = true,
    .KHR_get_memory_requirements2 = true,
    .KHR_image_format_list = true,
    .KHR_imageless_framebuffer = true,
@@ -192,11 +195,14 @@ static const struct vk_device_extension_table a510_device_extensions = {
    .KHR_zero_initialize_workgroup_memory = true,
    .EXT_attachment_feedback_loop_layout = true,
    .EXT_depth_clip_enable = true,
+   .EXT_external_memory_dma_buf = true,
    .EXT_external_memory_host = true,
    .EXT_host_query_reset = true,
+   .EXT_image_drm_format_modifier = true,
    .EXT_image_robustness = true,
    .EXT_primitive_topology_list_restart = true,
    .EXT_provoking_vertex = true,
+   .EXT_queue_family_foreign = true,
    .EXT_rasterization_order_attachment_access = true,
    .EXT_scalar_block_layout = true,
    .EXT_shader_demote_to_helper_invocation = true,
@@ -535,6 +541,32 @@ a510_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
                         VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT |
                         VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT,
    };
+
+   VkDrmFormatModifierPropertiesListEXT *mod_list =
+      vk_find_struct(pFormatProperties->pNext, DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT);
+   if (mod_list) {
+      VK_OUTARRAY_MAKE_TYPED(VkDrmFormatModifierPropertiesEXT, out,
+                             mod_list->pDrmFormatModifierProperties,
+                             &mod_list->drmFormatModifierCount);
+      vk_outarray_append_typed(VkDrmFormatModifierPropertiesEXT, &out, mp) {
+         mp->drmFormatModifier = 0ull; /* DRM_FORMAT_MOD_LINEAR */
+         mp->drmFormatModifierPlaneCount = 1u;
+         mp->drmFormatModifierTilingFeatures = feats;
+      }
+   }
+
+   VkDrmFormatModifierPropertiesList2EXT *mod_list2 =
+      vk_find_struct(pFormatProperties->pNext, DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT);
+   if (mod_list2) {
+      VK_OUTARRAY_MAKE_TYPED(VkDrmFormatModifierProperties2EXT, out,
+                             mod_list2->pDrmFormatModifierProperties,
+                             &mod_list2->drmFormatModifierCount);
+      vk_outarray_append_typed(VkDrmFormatModifierProperties2EXT, &out, mp) {
+         mp->drmFormatModifier = 0ull; /* DRM_FORMAT_MOD_LINEAR */
+         mp->drmFormatModifierPlaneCount = 1u;
+         mp->drmFormatModifierTilingFeatures = (VkFormatFeatureFlags2)feats;
+      }
+   }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -543,6 +575,11 @@ a510_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
                                              VkImageFormatProperties2 *pImageFormatProperties)
 {
    (void)physicalDevice;
+   const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod_info =
+      vk_find_struct_const(pImageFormatInfo->pNext, PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
+   if (mod_info && mod_info->drmFormatModifier != 0ull)
+      return VK_ERROR_FORMAT_NOT_SUPPORTED;
+
    uint32_t max_w = 16384u, max_h = 16384u, max_d = 1u, max_layers = 2048u;
    if (pImageFormatInfo->type == VK_IMAGE_TYPE_1D) {
       max_h = 1u;
@@ -557,13 +594,20 @@ a510_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
       .sampleCounts = VK_SAMPLE_COUNT_1_BIT,
       .maxResourceSize = 256ull * 1024ull * 1024ull,
    };
+   const VkPhysicalDeviceExternalImageFormatInfo *ext_in =
+      vk_find_struct_const(pImageFormatInfo->pNext, PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO);
    VkExternalImageFormatProperties *ext =
       vk_find_struct(pImageFormatProperties->pNext, EXTERNAL_IMAGE_FORMAT_PROPERTIES);
    if (ext) {
-      ext->externalMemoryProperties = (VkExternalMemoryProperties){
-         .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-         .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-      };
+      if (!ext_in || ext_in->handleType == 0u ||
+          ext_in->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) {
+         ext->externalMemoryProperties = (VkExternalMemoryProperties){
+            .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+            .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+         };
+      } else {
+         ext->externalMemoryProperties = (VkExternalMemoryProperties){ 0 };
+      }
    }
    return VK_SUCCESS;
 }
@@ -1139,6 +1183,30 @@ a510_GetMemoryHostPointerPropertiesEXT(VkDevice _device,
       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
    pProps->memoryTypeBits = 1u;
    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetMemoryFdKHR(VkDevice _device,
+                    const VkMemoryGetFdInfoKHR *pGetFdInfo,
+                    int *pFd)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   (void)pGetFdInfo;
+   if (pFd) *pFd = -1;
+   return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+a510_GetMemoryFdPropertiesKHR(VkDevice _device,
+                              VkExternalMemoryHandleTypeFlagBits handleType,
+                              int fd,
+                              VkMemoryFdPropertiesKHR *pMemoryFdProperties)
+{
+   VK_FROM_HANDLE(a510_device, dev, _device);
+   (void)handleType;
+   (void)fd;
+   if (pMemoryFdProperties) pMemoryFdProperties->memoryTypeBits = 0u;
+   return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 }
 
 /* ---------- Buffer & QueryPool ---------- */

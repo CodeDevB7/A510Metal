@@ -133,10 +133,12 @@ struct a510_device {
    bool hang_reported;
    bool pvtmem_reported;
    bool oom_reported;
-   bool io_diag_reported;
+   uint32_t io_diag_rp_count;
+   uint32_t io_diag_reports_sent;
    uint64_t io_diag_fence;
    uint32_t io_diag_w;
    uint32_t io_diag_h;
+   uint32_t io_diag_pitch;
    uint32_t io_diag_dirty;
    uint32_t io_diag_draws;
    uint32_t io_diag_b2d;
@@ -442,6 +444,7 @@ struct a510_cmd_buffer {
    uint32_t blit2d_count;
    uint32_t last_rp_w;
    uint32_t last_rp_h;
+   uint32_t last_rp_pitch;
    bool last_rp_imported;
    void *last_rp_mapped;
    uint64_t last_rp_bytes;
