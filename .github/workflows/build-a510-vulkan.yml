@@ -173,12 +173,73 @@ jobs:
           ARGS=($(grep '^SPV_ARG=' "$TOOL/dump.txt" | cut -d= -f2))
           "$OUT/src/freedreno/vulkan_a510/icd/a510_ir3_inspect" "${ARGS[@]}"
 
+      - name: Precompile smoke SPIR-V header & AIR fixtures on Linux
+        run: |
+          set -euo pipefail
+          FIX="$RUNNER_TEMP/a510-shader-fixtures"
+          M2V="$RUNNER_TEMP/m2v-inspect"
+          AM="$RUNNER_TEMP/adrenometal-shaders"
+          mkdir -p "$FIX" "$AM"
+          git -C "$AM" init -q
+          git -C "$AM" remote add origin https://github.com/UniXNU/AdrenoMetal.git
+          git -C "$AM" fetch --depth 1 --filter=blob:none origin c68f9a1db77961e0f7e18e48f95aeb95ac649650
+          git -C "$AM" checkout -q FETCH_HEAD
+
+          # 1. Assemble AIR fixtures via Ubuntu llvm-as (avoids building LLVM from source on macos-15-intel)
+          llvm-as -o "$FIX/runtime_examples.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"
+          llvm-as -o "$FIX/function_constant.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll"
+          llvm-as -o "$FIX/scanout_convert.air" "$AM/shaders/scanout_convert.ll"
+
+          # 2. Pack smoke SPIR-V binaries (already built in $RUNNER_TEMP/spv) into A510SmokeShaders.h
+          python3 - "$RUNNER_TEMP/spv" "$FIX/A510SmokeShaders.h" << 'PY'
+          import struct, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1])
+          lines = ['#pragma once', '#include <stdint.h>']
+          shaders = [
+              ('smoke_const.spv', 'kSpv_smoke_const_comp'),
+              ('smoke_pc.spv', 'kSpv_smoke_pc_comp'),
+              ('smoke_id0.spv', 'kSpv_smoke_id0_comp'),
+              ('smoke_lid.spv', 'kSpv_smoke_lid_comp'),
+              ('smoke_wgid.spv', 'kSpv_smoke_wgid_comp'),
+              ('smoke_fill.spv', 'kSpv_smoke_fill_comp'),
+              ('smoke_ldgb.spv', 'kSpv_smoke_ldgb_comp'),
+              ('smoke_ubo.spv', 'kSpv_smoke_ubo_comp'),
+              ('smoke_tri.vert.spv', 'kSpv_smoke_tri_vert'),
+              ('smoke_tri.frag.spv', 'kSpv_smoke_tri_frag'),
+              ('smoke_vs_ssbo.vert.spv', 'kSpv_smoke_vs_ssbo_vert'),
+          ]
+          for fname, sym in shaders:
+              data = (stage / fname).read_bytes()
+              words = struct.unpack(f'<{len(data)//4}I', data)
+              lines.append(f'static const uint32_t {sym}[] = {{')
+              for i in range(0, len(words), 8):
+                  lines.append('    ' + ', '.join(f'0x{w:08x}u' for w in words[i:i+8]) + ',')
+              lines.append('};')
+          Path(sys.argv[2]).write_text('\n'.join(lines) + '\n')
+          PY
+          ls -lh "$FIX"
+
+      - name: Upload precompiled shader fixtures for macOS build
+        uses: actions/upload-artifact@v4
+        with:
+          name: a510-shader-fixtures
+          path: ${{ runner.temp }}/a510-shader-fixtures
+          retention-days: 1
+
   build-ios17:
+    needs: inspect-ir3-linux
     if: github.event_name != 'workflow_dispatch' || inputs.skip_ios != true
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
+
+      - name: Download precompiled shader fixtures from Linux
+        uses: actions/download-artifact@v4
+        with:
+          name: a510-shader-fixtures
+          path: ${{ runner.temp }}/a510-shader-fixtures
 
       - name: Cache metal2vulkan bridge staticlib (963f0e64 + c68f9a1d)
         id: cache-bridge
@@ -191,11 +252,12 @@ jobs:
 
       - name: Install Mesa cross-build dependencies
         run: |
-          brew install ninja bison flex glslang
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install bison
+          command -v ninja >/dev/null || brew install ninja
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q meson mako pyyaml packaging
           if [ "${{ steps.cache-bridge.outputs.cache-hit }}" != "true" ]; then
-            brew install llvm
             rustup target add aarch64-apple-ios
             rustc --version && cargo --version
           fi
@@ -348,11 +410,10 @@ jobs:
             git -C "$M2V" apply "$AM/bridge/patches/$p"
           done
 
-          # 4. Assemble AIR fixtures via Homebrew llvm-as
-          LLVM_AS="$(brew --prefix llvm)/bin/llvm-as"
-          "$LLVM_AS" -o "$BRIDGE_OUT/runtime_examples.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"
-          "$LLVM_AS" -o "$BRIDGE_OUT/function_constant.air" "$M2V/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll"
-          "$LLVM_AS" -o "$BRIDGE_OUT/scanout_convert.air" "$AM/shaders/scanout_convert.ll"
+          # 4. Copy pre-assembled AIR fixtures from inspect-ir3-linux
+          cp "$RUNNER_TEMP/a510-shader-fixtures/runtime_examples.air" "$BRIDGE_OUT/runtime_examples.air"
+          cp "$RUNNER_TEMP/a510-shader-fixtures/function_constant.air" "$BRIDGE_OUT/function_constant.air"
+          cp "$RUNNER_TEMP/a510-shader-fixtures/scanout_convert.air" "$BRIDGE_OUT/scanout_convert.air"
 
           # 5. Generate Cargo.toml and cross-build libadreno_metal_bridge.a for aarch64-apple-ios
           cat > "$BRIDGE_OUT/Cargo.toml" << EOF
@@ -403,40 +464,8 @@ jobs:
           BUNDLE="$STAGE/NativeAdrenoMetal.bundle"
           mkdir -p "$BUNDLE"
 
-          # 1. Compile smoke compute + Stage 2B 3D graphics shaders to SPIR-V C header
-          for s in smoke_const smoke_pc smoke_id0 smoke_lid smoke_wgid smoke_fill smoke_ldgb smoke_ubo; do
-            glslangValidator -V --target-env vulkan1.1 "ios-bundle/${s}.comp" -o "$STAGE/${s}.spv"
-          done
-          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.vert -o "$STAGE/smoke_tri.vert.spv"
-          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_tri.frag -o "$STAGE/smoke_tri.frag.spv"
-          glslangValidator -V --target-env vulkan1.1 ios-bundle/smoke_vs_ssbo.vert -o "$STAGE/smoke_vs_ssbo.vert.spv"
-          python3 - "$STAGE" "$STAGE/A510SmokeShaders.h" << 'PY'
-          import struct, sys
-          from pathlib import Path
-          stage = Path(sys.argv[1])
-          lines = ['#pragma once', '#include <stdint.h>']
-          shaders = [
-              ('smoke_const.spv', 'kSpv_smoke_const_comp'),
-              ('smoke_pc.spv', 'kSpv_smoke_pc_comp'),
-              ('smoke_id0.spv', 'kSpv_smoke_id0_comp'),
-              ('smoke_lid.spv', 'kSpv_smoke_lid_comp'),
-              ('smoke_wgid.spv', 'kSpv_smoke_wgid_comp'),
-              ('smoke_fill.spv', 'kSpv_smoke_fill_comp'),
-              ('smoke_ldgb.spv', 'kSpv_smoke_ldgb_comp'),
-              ('smoke_ubo.spv', 'kSpv_smoke_ubo_comp'),
-              ('smoke_tri.vert.spv', 'kSpv_smoke_tri_vert'),
-              ('smoke_tri.frag.spv', 'kSpv_smoke_tri_frag'),
-              ('smoke_vs_ssbo.vert.spv', 'kSpv_smoke_vs_ssbo_vert'),
-          ]
-          for fname, sym in shaders:
-              data = (stage / fname).read_bytes()
-              words = struct.unpack(f'<{len(data)//4}I', data)
-              lines.append(f'static const uint32_t {sym}[] = {{')
-              for i in range(0, len(words), 8):
-                  lines.append('    ' + ', '.join(f'0x{w:08x}u' for w in words[i:i+8]) + ',')
-              lines.append('};')
-          Path(sys.argv[2]).write_text('\n'.join(lines) + '\n')
-          PY
+          # 1. Copy precompiled smoke SPIR-V header from inspect-ir3-linux
+          cp "$RUNNER_TEMP/a510-shader-fixtures/A510SmokeShaders.h" "$STAGE/A510SmokeShaders.h"
 
           # 2. Build NativeAdrenoMetal.bundle executable (A510 plugin + UniXNU Metal frontend + metal2vulkan bridge)
           xcrun clang++ -target arm64-apple-ios17.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
