@@ -1024,9 +1024,13 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
                   cmd->last_rp_w = fb->width;
                   cmd->last_rp_h = fb->height;
                   cmd->last_rp_pitch = fb->attachments[att]->pitch;
+                  cmd->last_rp_fmt = (uint32_t)fb->attachments[att]->format;
+                  cmd->last_rp_lo = (att < rp->attachment_count) ? (uint32_t)rp->attachments[att].load_op : 9u;
+                  cmd->last_rp_clr = 0u;
                   cmd->last_rp_imported = (im->mem && im->mem->imported);
                   cmd->last_rp_mapped = im->mem ? im->mem->mapped : NULL;
                   cmd->last_rp_bytes = im->total_size;
+                  cmd->last_d_cap = false;
                }
             }
          }
@@ -1124,6 +1128,8 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
          }
          uint32_t clear_dw[4] = { 0 };
          a510_pack_clear_color(&iv->fmt, &pRenderPassBegin->pClearValues[att].color, clear_dw);
+         if (c == 0u && (fb->width >= 512u || fb->height >= 512u))
+            cmd->last_rp_clr = clear_dw[0];
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
          a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0 + c));
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
@@ -2014,6 +2020,25 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
    }
 
    if (pl->num_textures > 0u) {
+      if (sb == SB4_FS_TEX && cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
+         uint32_t tx_sample = 0u;
+         for (uint32_t ti = 0u; ti < pl->num_textures && tx_sample == 0u; ++ti) {
+            struct a510_image_view *tiv = views[ti];
+            if (tiv && tiv->image && tiv->image->mem && tiv->image->mem->mapped) {
+               uint64_t boff = tiv->image->mem_offset + tiv->offset;
+               if (boff < tiv->image->mem->size) {
+                  uint64_t avail = MIN2(tiv->image->total_size, tiv->image->mem->size - boff);
+                  const uint32_t *tp = (const uint32_t *)((const uint8_t *)tiv->image->mem->mapped + boff);
+                  uint64_t n = avail / 4ull;
+                  uint64_t st = n > 256ull ? (n / 256ull) : 1ull;
+                  for (uint64_t k = 0ull; k < n; k += st) {
+                     if (tp[k] != 0u) { tx_sample = tp[k]; break; }
+                  }
+               }
+            }
+         }
+         cmd->last_d_tx0 = tx_sample;
+      }
       a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 12u * pl->num_textures);
       a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
                        CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
@@ -2483,6 +2508,23 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
 
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
+   if (cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
+      struct a510_pipeline *p = cmd->gfx_pipeline;
+      struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
+      VkViewport dvp = (p->dynamic_viewport && cmd->viewport_set) ? cmd->viewport :
+                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->last_rp_w,(float)cmd->last_rp_h,0,1});
+      cmd->last_d_cap = true;
+      cmd->last_d_idx = false;
+      cmd->last_d_cnt = vertexCount;
+      cmd->last_d_va = p->va_count;
+      cmd->last_d_su = p->gras_su_cntl;
+      cmd->last_d_z = p->rb_depth_cntl;
+      cmd->last_d_bl = p->rb_mrt_control[0];
+      cmd->last_d_vh = (int32_t)dvp.height;
+      cmd->last_d_tex = pl ? pl->num_textures : 0u;
+      cmd->last_d_ubo = pl ? pl->num_ubos : 0u;
+      cmd->last_d_ssbo = pl ? pl->num_ssbos : 0u;
+   }
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);
@@ -2519,6 +2561,23 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
 
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
+   if (cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
+      struct a510_pipeline *p = cmd->gfx_pipeline;
+      struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
+      VkViewport dvp = (p->dynamic_viewport && cmd->viewport_set) ? cmd->viewport :
+                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->last_rp_w,(float)cmd->last_rp_h,0,1});
+      cmd->last_d_cap = true;
+      cmd->last_d_idx = true;
+      cmd->last_d_cnt = indexCount;
+      cmd->last_d_va = p->va_count;
+      cmd->last_d_su = p->gras_su_cntl;
+      cmd->last_d_z = p->rb_depth_cntl;
+      cmd->last_d_bl = p->rb_mrt_control[0];
+      cmd->last_d_vh = (int32_t)dvp.height;
+      cmd->last_d_tex = pl ? pl->num_textures : 0u;
+      cmd->last_d_ubo = pl ? pl->num_ubos : 0u;
+      cmd->last_d_ssbo = pl ? pl->num_ssbos : 0u;
+   }
 
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
    enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)

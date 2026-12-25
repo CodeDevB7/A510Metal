@@ -73,25 +73,32 @@ a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
    dev->io_diag_fence = 0ull;
    dev->io_diag_reports_sent++;
    uint32_t nz = 0u;
-   uint32_t first_px = 0u;
+   uint32_t px0 = 0u;
+   uint32_t pxm = 0u;
    if (dev->io_diag_mapped && dev->io_diag_bytes >= 256ull) {
       const uint32_t *px = (const uint32_t *)dev->io_diag_mapped;
       uint64_t total_px = dev->io_diag_bytes / 4ull;
-      uint64_t step = total_px > 64ull ? (total_px / 64ull) : 1ull;
-      for (uint64_t i = 0ull; i < total_px && i < step * 64ull; i += step) {
-         uint32_t v = px[i];
-         if ((v & 0x00FFFFFFu) != 0u) {
-            if (nz == 0u) first_px = v;
+      px0 = px[0];
+      pxm = px[total_px / 2ull];
+      uint64_t step = total_px > 4096ull ? (total_px / 4096ull) : 1ull;
+      for (uint64_t i = 0ull; i < total_px; i += step) {
+         if ((px[i] & 0x00FFFFFFu) != 0u)
             nz++;
-         }
       }
    }
    char msg[64];
-   snprintf(msg, sizeof(msg), "P A510 rp#%u %ux%u p=%u i=%u d=%u dr=%u b2=%u nz=%u px=%x",
-            dev->io_diag_rp_count, dev->io_diag_w, dev->io_diag_h, dev->io_diag_pitch,
-            dev->io_diag_imp ? 1u : 0u, dev->io_diag_dirty, dev->io_diag_draws,
-            dev->io_diag_b2d, nz, first_px);
+   snprintf(msg, sizeof(msg), "P A510 r%u f%u l%u c%x p0=%x pm=%x nz%u",
+            dev->io_diag_rp_count, dev->io_diag_fmt, dev->io_diag_lo,
+            dev->io_diag_clr, px0, pxm, nz);
    (void)a510_knl_report_text(&dev->knl, msg);
+   if (dev->io_diag_has_draw) {
+      snprintf(msg, sizeof(msg), "P A510 d%u i%u n%u v%u su%x bl%x vh%d t%u u%u s%u tx%x",
+               dev->io_diag_rp_count, dev->io_diag_d_idx ? 1u : 0u,
+               dev->io_diag_d_cnt, dev->io_diag_d_va, dev->io_diag_d_su,
+               dev->io_diag_d_bl, dev->io_diag_d_vh, dev->io_diag_d_tex,
+               dev->io_diag_d_ubo, dev->io_diag_d_ssbo, dev->io_diag_d_tx0);
+      (void)a510_knl_report_text(&dev->knl, msg);
+   }
 }
 
 static VkResult

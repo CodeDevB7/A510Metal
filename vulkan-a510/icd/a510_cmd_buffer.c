@@ -79,9 +79,14 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->last_rp_w = 0u;
    cmd->last_rp_h = 0u;
    cmd->last_rp_pitch = 0u;
+   cmd->last_rp_fmt = 0u;
+   cmd->last_rp_lo = 0u;
+   cmd->last_rp_clr = 0u;
    cmd->last_rp_imported = false;
    cmd->last_rp_mapped = NULL;
    cmd->last_rp_bytes = 0ull;
+   cmd->last_d_cap = false;
+   cmd->last_d_tx0 = 0u;
    cmd->dirty_import_count = 0u;
    cmd->dirty_import_overflow = false;
 }
@@ -1226,18 +1231,33 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
                container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
             if (cmd->last_rp_w >= 512u || cmd->last_rp_h >= 512u) {
                dev->io_diag_rp_count++;
-               if ((dev->io_diag_rp_count == 1u || dev->io_diag_rp_count == 12u) &&
+               if ((dev->io_diag_rp_count == 1u || dev->io_diag_rp_count == 8u) &&
                    dev->io_diag_fence == 0ull) {
                   dev->io_diag_fence = fence;
                   dev->io_diag_w = cmd->last_rp_w;
                   dev->io_diag_h = cmd->last_rp_h;
                   dev->io_diag_pitch = cmd->last_rp_pitch;
+                  dev->io_diag_fmt = cmd->last_rp_fmt;
+                  dev->io_diag_lo = cmd->last_rp_lo;
+                  dev->io_diag_clr = cmd->last_rp_clr;
                   dev->io_diag_imp = cmd->last_rp_imported;
                   dev->io_diag_dirty = dirty_overflow ? 99u : dirty_count;
                   dev->io_diag_draws = cmd->draw_count;
                   dev->io_diag_b2d = cmd->blit2d_count;
                   dev->io_diag_mapped = cmd->last_rp_mapped;
                   dev->io_diag_bytes = cmd->last_rp_bytes;
+                  dev->io_diag_has_draw = cmd->last_d_cap;
+                  dev->io_diag_d_idx = cmd->last_d_idx;
+                  dev->io_diag_d_cnt = cmd->last_d_cnt;
+                  dev->io_diag_d_va = cmd->last_d_va;
+                  dev->io_diag_d_su = cmd->last_d_su;
+                  dev->io_diag_d_z = cmd->last_d_z;
+                  dev->io_diag_d_bl = cmd->last_d_bl;
+                  dev->io_diag_d_vh = cmd->last_d_vh;
+                  dev->io_diag_d_tex = cmd->last_d_tex;
+                  dev->io_diag_d_ubo = cmd->last_d_ubo;
+                  dev->io_diag_d_ssbo = cmd->last_d_ssbo;
+                  dev->io_diag_d_tx0 = cmd->last_d_tx0;
                }
                break;
             }

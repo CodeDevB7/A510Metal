@@ -139,12 +139,28 @@ struct a510_device {
    uint32_t io_diag_w;
    uint32_t io_diag_h;
    uint32_t io_diag_pitch;
+   uint32_t io_diag_fmt;
+   uint32_t io_diag_lo;
+   uint32_t io_diag_clr;
    uint32_t io_diag_dirty;
    uint32_t io_diag_draws;
    uint32_t io_diag_b2d;
    bool io_diag_imp;
    void *io_diag_mapped;
    uint64_t io_diag_bytes;
+   /* Captured first draw state inside the diagnosed large render pass */
+   bool io_diag_has_draw;
+   bool io_diag_d_idx;
+   uint32_t io_diag_d_cnt;
+   uint32_t io_diag_d_va;
+   uint32_t io_diag_d_su;
+   uint32_t io_diag_d_z;
+   uint32_t io_diag_d_bl;
+   int32_t io_diag_d_vh;
+   uint32_t io_diag_d_tex;
+   uint32_t io_diag_d_ubo;
+   uint32_t io_diag_d_ssbo;
+   uint32_t io_diag_d_tx0;
 };
 
 struct a510_sync {
@@ -445,9 +461,24 @@ struct a510_cmd_buffer {
    uint32_t last_rp_w;
    uint32_t last_rp_h;
    uint32_t last_rp_pitch;
+   uint32_t last_rp_fmt;
+   uint32_t last_rp_lo;
+   uint32_t last_rp_clr;
    bool last_rp_imported;
    void *last_rp_mapped;
    uint64_t last_rp_bytes;
+   bool last_d_cap;
+   bool last_d_idx;
+   uint32_t last_d_cnt;
+   uint32_t last_d_va;
+   uint32_t last_d_su;
+   uint32_t last_d_z;
+   uint32_t last_d_bl;
+   int32_t last_d_vh;
+   uint32_t last_d_tex;
+   uint32_t last_d_ubo;
+   uint32_t last_d_ssbo;
+   uint32_t last_d_tx0;
 
    /* Imported host BOs written by this command buffer (for selective KMD bounce writeback) */
    uint64_t dirty_imports[15];
