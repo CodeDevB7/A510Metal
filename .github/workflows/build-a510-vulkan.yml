@@ -303,6 +303,14 @@ jobs:
           assert "subdir('vulkan')" in txt
           txt = txt.replace("subdir('vulkan')", "subdir('vulkan_a510/icd')")
           fm.write_text(txt)
+          # A510 ICD does not use Turnip raytracing BVH shaders; avoid requiring glslangValidator on macOS
+          rm = mesa / 'meson.build'
+          rtxt = rm.read_text()
+          assert "with_bvh = with_amd_vk or with_intel_vk or with_swrast_vk or with_freedreno_vk" in rtxt
+          rm.write_text(rtxt.replace(
+              "with_bvh = with_amd_vk or with_intel_vk or with_swrast_vk or with_freedreno_vk",
+              "with_bvh = false",
+          ))
           PY
 
       - name: Cross-compile libvulkan_a510.dylib for arm64-apple-ios17.0
