@@ -220,6 +220,11 @@ a510_CreateComputePipelines(VkDevice _device,
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       }
+      if (pipe->variant->constant_data && pipe->variant->constant_data_size > 0u) {
+         pipe->shader_const_iova = a510_alloc_shader_binary(
+            dev, pipe->variant->constant_data, pipe->variant->constant_data_size,
+            pipe->variant->constant_data_size, &pipe->shader_const_bo);
+      }
 
       pPipelines[i] = a510_pipeline_to_handle(pipe);
    }
@@ -238,18 +243,24 @@ a510_DestroyPipeline(VkDevice _device, VkPipeline _pipeline, const VkAllocationC
       (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
    if (pipe->shader_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
+   if (pipe->shader_const_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->shader_const_bo);
    if (pipe->variant)
       ralloc_free(pipe->variant);
    if (pipe->shader)
       ir3_shader_destroy(pipe->shader);
    if (pipe->vs_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
+   if (pipe->vs_const_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->vs_const_bo);
    if (pipe->vs_variant)
       ralloc_free(pipe->vs_variant);
    if (pipe->vs_shader)
       ir3_shader_destroy(pipe->vs_shader);
    if (pipe->fs_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &pipe->fs_bo);
+   if (pipe->fs_const_bo.handle)
+      (void)a510_knl_bo_free(&dev->knl, &pipe->fs_const_bo);
    if (pipe->fs_variant)
       ralloc_free(pipe->fs_variant);
    if (pipe->fs_shader)

@@ -86,11 +86,12 @@ a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
             x->vp_x, x->vp_y, x->vp_h, x->sc_w, x->sc_h, px0, pxm);
    (void)a510_knl_report_text(&dev->knl, msg);
    if (x->has_draw) {
-      snprintf(msg, sizeof(msg), "P A510 x%u t%u vo%d i%u,%u,%u,%u s0=%x/%u/%x s1=%x/%x",
-               dev->io_diag_rp_count, x->idx_type, x->vtx_off,
-               x->idx_vals[0], x->idx_vals[1], x->idx_vals[2], x->idx_vals[3],
-               x->ssbo_iova_lo[0] >> 12, x->ssbo_size[0], x->ssbo_dw0[0],
-               x->ssbo_iova_lo[1] >> 12, x->ssbo_dw0[1]);
+      snprintf(msg, sizeof(msg), "P A510 x%u u%u/s%u i%u,%u,%u s0=%x/%u d=%x,%x",
+               dev->io_diag_rp_count, x->d_ubo, x->d_ssbo,
+               x->idx_vals[0], x->idx_vals[1], x->idx_vals[2],
+               x->ssbo_iova_lo[0] >> 12, x->ssbo_size[0],
+               x->d_ubo > 0u ? x->ubo0_dw0 : x->s0_pc0,
+               x->d_ubo > 0u ? x->ubo0_dw1 : x->s0_pc1);
       (void)a510_knl_report_text(&dev->knl, msg);
       snprintf(msg, sizeof(msg), "P A510 p%u v%u/%u/%u/%x f%u/%u/%u/%x l%u/%u vx%x pc%u:%x",
                dev->io_diag_rp_count, x->vs_ilen, x->vs_clen, x->vs_ssbo, x->vs_pos,
@@ -245,6 +246,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
    pdev->dev_info = *raw_info;
 
    struct vk_features features = {
+      .robustBufferAccess = true,
       .independentBlend = true,
       .dualSrcBlend = true,
       .logicOp = true,

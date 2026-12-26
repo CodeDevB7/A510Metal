@@ -933,8 +933,12 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       a510_ib_push(&cmd->ib, A510_ST4_CONSTANTS);
       a510_ib_push(&cmd->ib, 0u);
       for (uint32_t i = 0u; i < count; ++i) {
-         a510_ib_push(&cmd->ib, A510_SSBO_1_0_WIDTH(ssbo_size[i] & 0xFFFFu));
-         a510_ib_push(&cmd->ib, A510_SSBO_1_1_HEIGHT(ssbo_size[i] >> 16));
+         uint32_t sz = ssbo_size[i];
+         /* Guard against A510 WIDTH==0 quirk on exact 64 KiB multiples (e.g. 262144B ring buffer). */
+         if (sz > 0xFFFFu && (sz & 0xFFFFu) == 0u)
+            sz -= 4u;
+         a510_ib_push(&cmd->ib, A510_SSBO_1_0_WIDTH(sz & 0xFFFFu));
+         a510_ib_push(&cmd->ib, A510_SSBO_1_1_HEIGHT(sz >> 16));
       }
 
       a510_ib_pkt7(&cmd->ib, A510_CP_LOAD_STATE4, 3u + 2u * count);
@@ -1007,14 +1011,18 @@ a510_emit_compute_state_and_bindings(struct a510_cmd_buffer *cmd,
       }
    }
 
-   if (pl && pl->num_ubos > 0u &&
+   uint32_t ptr_ubos = MAX2(pl ? pl->num_ubos : 0u, cs->num_ubos);
+   if (ptr_ubos > 0u &&
        ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
       uint32_t base = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4 * 4u;
-      for (uint32_t u = 0u; u < pl->num_ubos && base + u * 2u + 2u <= 1024u; ++u) {
-         cbuf[base + u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
-         cbuf[base + u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
+      for (uint32_t u = 0u; u < ptr_ubos && base + u * 2u + 2u <= 1024u; ++u) {
+         uint64_t addr = (u < A510_MAX_UBOS) ? ubo_iova[u] : 0ull;
+         if (cs->consts_ubo.idx >= 0 && u == (uint32_t)cs->consts_ubo.idx)
+            addr = pipe->shader_const_iova;
+         cbuf[base + u * 2u] = (uint32_t)(addr & 0xFFFFFFFFull);
+         cbuf[base + u * 2u + 1u] = (uint32_t)(addr >> 32);
       }
-      if (base + pl->num_ubos * 2u > max_dw) max_dw = MIN2(base + pl->num_ubos * 2u, 1024u);
+      if (base + ptr_ubos * 2u > max_dw) max_dw = MIN2(base + ptr_ubos * 2u, 1024u);
    }
 
    if (pl && pl->num_images > 0u) {

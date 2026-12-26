@@ -123,6 +123,7 @@ struct a510_rp_xray {
    int32_t vtx_off;
    uint32_t idx_vals[4];
    uint32_t ssbo_iova_lo[2], ssbo_size[2], ssbo_dw0[2];
+   uint32_t ubo0_dw0, ubo0_dw1, s0_pc0, s0_pc1;
    uint32_t pc_dwords, pc0;
    uint32_t vs_ilen, vs_clen, vs_ssbo, vs_pos;
    uint32_t fs_ilen, fs_clen, fs_ssbo, fs_col0;
@@ -355,6 +356,8 @@ struct a510_pipeline {
    struct ir3_shader_variant *variant;
    A510KnlBo shader_bo;
    uint64_t shader_iova;
+   A510KnlBo shader_const_bo;
+   uint64_t shader_const_iova;
    uint32_t local_size[3];
    uint32_t push_const_base_vec4;
    uint32_t push_const_dwords;
@@ -364,12 +367,16 @@ struct a510_pipeline {
    struct ir3_shader_variant *vs_variant;
    A510KnlBo vs_bo;
    uint64_t vs_iova;
+   A510KnlBo vs_const_bo;
+   uint64_t vs_const_iova;
    uint32_t vs_push_dwords;
 
    struct ir3_shader *fs_shader;
    struct ir3_shader_variant *fs_variant;
    A510KnlBo fs_bo;
    uint64_t fs_iova;
+   A510KnlBo fs_const_bo;
+   uint64_t fs_const_iova;
    uint32_t fs_push_dwords;
    bool uses_input_attachment;
 

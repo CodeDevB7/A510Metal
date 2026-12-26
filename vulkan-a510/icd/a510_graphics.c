@@ -378,6 +378,8 @@ a510_compile_graphics_stage(struct a510_device *dev,
                             struct ir3_shader_variant **out_variant,
                             A510KnlBo *out_bo,
                             uint64_t *out_iova,
+                            A510KnlBo *out_const_bo,
+                            uint64_t *out_const_iova,
                             uint32_t *out_push_dwords,
                             bool *out_uses_input_attachment)
 {
@@ -479,6 +481,14 @@ a510_compile_graphics_stage(struct a510_device *dev,
    *out_shader = sh;
    *out_variant = v;
    *out_iova = sh_iova;
+   if (out_const_bo)
+      memset(out_const_bo, 0, sizeof(*out_const_bo));
+   if (out_const_iova)
+      *out_const_iova = 0ull;
+   if (v->constant_data && v->constant_data_size > 0u && out_const_bo && out_const_iova) {
+      *out_const_iova = a510_alloc_shader_binary(dev, v->constant_data, v->constant_data_size,
+                                                 v->constant_data_size, out_const_bo);
+   }
    return VK_SUCCESS;
 }
 
@@ -594,7 +604,7 @@ a510_CreateGraphicsPipelines(VkDevice _device,
 
       VkResult vr = a510_compile_graphics_stage(
          dev, vs_ci, pl, &pipe->vs_shader, &pipe->vs_variant, &pipe->vs_bo, &pipe->vs_iova,
-         &pipe->vs_push_dwords, NULL);
+         &pipe->vs_const_bo, &pipe->vs_const_iova, &pipe->vs_push_dwords, NULL);
       if (vr != VK_SUCCESS) {
          vk_object_free(&dev->vk, pAllocator, pipe);
          return vr;
@@ -603,10 +613,12 @@ a510_CreateGraphicsPipelines(VkDevice _device,
       if (fs_ci) {
          vr = a510_compile_graphics_stage(
             dev, fs_ci, pl, &pipe->fs_shader, &pipe->fs_variant, &pipe->fs_bo, &pipe->fs_iova,
-            &pipe->fs_push_dwords, &pipe->uses_input_attachment);
+            &pipe->fs_const_bo, &pipe->fs_const_iova, &pipe->fs_push_dwords, &pipe->uses_input_attachment);
          if (vr != VK_SUCCESS) {
             if (pipe->vs_bo.handle)
                (void)a510_knl_bo_free(&dev->knl, &pipe->vs_bo);
+            if (pipe->vs_const_bo.handle)
+               (void)a510_knl_bo_free(&dev->knl, &pipe->vs_const_bo);
             ralloc_free(pipe->vs_variant);
             ir3_shader_destroy(pipe->vs_shader);
             vk_object_free(&dev->vk, pAllocator, pipe);
@@ -2087,6 +2099,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
 static void
 a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                                 const struct ir3_shader_variant *v,
+                                uint64_t const_iova,
                                 enum a4xx_state_block sb_shader,
                                 enum a4xx_state_block sb_ssbo,
                                 uint32_t push_dwords,
@@ -2130,6 +2143,15 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             }
          }
       }
+      if (is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw && ubo_cpu[0]) {
+         uint32_t pc_off = 0u;
+         if (push_dwords > 0u) memcpy(&pc_off, cmd->push_consts, 4u);
+         uint64_t off = (pc_off + 8ull <= ubo_range[0]) ? (uint64_t)pc_off : 0ull;
+         if (off + 8ull <= ubo_range[0]) {
+            memcpy(&cmd->xray.ubo0_dw0, (const uint8_t *)ubo_cpu[0] + off, 4u);
+            memcpy(&cmd->xray.ubo0_dw1, (const uint8_t *)ubo_cpu[0] + off + 4u, 4u);
+         }
+      }
    }
 
    /* SSBO descriptors (if any) */
@@ -2162,10 +2184,20 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                void *scpu = e->cpu_ptr;
                if (!scpu && e->buffer && e->buffer->mem && e->buffer->mem->mapped)
                   scpu = (uint8_t *)e->buffer->mem->mapped + e->buffer->mem_offset + e->buf_offset;
-               if (scpu && rng >= 4ull)
+               if (scpu && rng >= 4ull) {
                   memcpy(&ssbo_dw0[slot], (const uint8_t *)scpu + dyn, 4u);
-               else
+                  if (slot == 0u && is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
+                     uint32_t pc_off = 0u;
+                     if (push_dwords > 0u) memcpy(&pc_off, cmd->push_consts, 4u);
+                     uint64_t off = (pc_off + 8ull <= rng) ? (uint64_t)pc_off : 0ull;
+                     if (off + 8ull <= rng) {
+                        memcpy(&cmd->xray.s0_pc0, (const uint8_t *)scpu + dyn + off, 4u);
+                        memcpy(&cmd->xray.s0_pc1, (const uint8_t *)scpu + dyn + off + 4u, 4u);
+                     }
+                  }
+               } else {
                   ssbo_dw0[slot] = 0xdead0000u | (scpu ? 1u : 0u);
+               }
             }
          }
       }
@@ -2183,8 +2215,12 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
       a510_ib_push(ib, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
       a510_ib_push(ib, 0u);
       for (uint32_t i = 0u; i < cnt; ++i) {
-         a510_ib_push(ib, A5XX_SSBO_1_0_WIDTH(ssbo_size[i] & 0xFFFFu));
-         a510_ib_push(ib, A5XX_SSBO_1_1_HEIGHT(ssbo_size[i] >> 16));
+         uint32_t sz = ssbo_size[i];
+         /* Guard against A510 WIDTH==0 quirk on exact 64 KiB multiples (e.g. 262144B ring buffer). */
+         if (sz > 0xFFFFu && (sz & 0xFFFFu) == 0u)
+            sz -= 4u;
+         a510_ib_push(ib, A5XX_SSBO_1_0_WIDTH(sz & 0xFFFFu));
+         a510_ib_push(ib, A5XX_SSBO_1_1_HEIGHT(sz >> 16));
       }
 
       a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 2u * cnt);
@@ -2254,15 +2290,19 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
       }
    }
 
-   /* UBO base pointers (for dynamic/non-lowered UBO loads) */
-   if (pl && pl->num_ubos > 0u &&
+   /* UBO base pointers (for dynamic/non-lowered UBO loads and shader consts_ubo LUTs) */
+   uint32_t ptr_ubos = MAX2(pl ? pl->num_ubos : 0u, cs->num_ubos);
+   if (ptr_ubos > 0u &&
        ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
       uint32_t base = cs->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4 * 4u;
-      for (uint32_t u = 0u; u < pl->num_ubos && base + u * 2u + 2u <= 1024u; ++u) {
-         cbuf[base + u * 2u] = (uint32_t)(ubo_iova[u] & 0xFFFFFFFFull);
-         cbuf[base + u * 2u + 1u] = (uint32_t)(ubo_iova[u] >> 32);
+      for (uint32_t u = 0u; u < ptr_ubos && base + u * 2u + 2u <= 1024u; ++u) {
+         uint64_t addr = (u < A510_MAX_UBOS) ? ubo_iova[u] : 0ull;
+         if (cs->consts_ubo.idx >= 0 && u == (uint32_t)cs->consts_ubo.idx)
+            addr = const_iova;
+         cbuf[base + u * 2u] = (uint32_t)(addr & 0xFFFFFFFFull);
+         cbuf[base + u * 2u + 1u] = (uint32_t)(addr >> 32);
       }
-      if (base + pl->num_ubos * 2u > max_dw) max_dw = MIN2(base + pl->num_ubos * 2u, 1024u);
+      if (base + ptr_ubos * 2u > max_dw) max_dw = MIN2(base + ptr_ubos * 2u, 1024u);
    }
 
    /* Storage images (imageLoad -> SB4_FS_TEX, imageStore -> SB4_SSBO + IMAGE_DIMS) */
@@ -2487,9 +2527,9 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    a510_emit_vertex_inputs(cmd);
    a510_emit_gfx_textures(cmd, pipe->vs_variant, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
    a510_emit_gfx_textures(cmd, pipe->fs_variant, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, SB4_VS_SHADER, SB4_SSBO,
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, pipe->vs_const_iova, SB4_VS_SHADER, SB4_SSBO,
                                    pipe->vs_push_dwords, vs_const_dw, true, first_vertex, first_instance, indexed);
-   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, SB4_FS_SHADER, SB4_SSBO,
+   a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, pipe->fs_const_iova, SB4_FS_SHADER, SB4_SSBO,
                                    pipe->fs_push_dwords, fs_const_dw, false, 0u, 0u, false);
 
    /* FramebufferFetch reads the active linear color attachment through TPL1 (isam).
