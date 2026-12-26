@@ -72,31 +72,30 @@ a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
       return;
    dev->io_diag_fence = 0ull;
    dev->io_diag_reports_sent++;
-   uint32_t nz = 0u;
-   uint32_t px0 = 0u;
-   uint32_t pxm = 0u;
-   if (dev->io_diag_mapped && dev->io_diag_bytes >= 256ull) {
-      const uint32_t *px = (const uint32_t *)dev->io_diag_mapped;
-      uint64_t total_px = dev->io_diag_bytes / 4ull;
+   const struct a510_rp_xray *x = &dev->io_xray;
+   uint32_t px0 = 0u, pxm = 0u;
+   if (x->mapped && x->bytes >= 256ull) {
+      const uint32_t *px = (const uint32_t *)x->mapped;
+      uint64_t total_px = x->bytes / 4ull;
       px0 = px[0];
       pxm = px[total_px / 2ull];
-      uint64_t step = total_px > 4096ull ? (total_px / 4096ull) : 1ull;
-      for (uint64_t i = 0ull; i < total_px; i += step) {
-         if ((px[i] & 0x00FFFFFFu) != 0u)
-            nz++;
-      }
    }
    char msg[64];
-   snprintf(msg, sizeof(msg), "P A510 r%u f%u l%u c%x p0=%x pm=%x nz%u",
-            dev->io_diag_rp_count, dev->io_diag_fmt, dev->io_diag_lo,
-            dev->io_diag_clr, px0, pxm, nz);
+   snprintf(msg, sizeof(msg), "P A510 r%u z%x/%x pt%u vp%d,%d,%d sc%u,%u p%x/%x",
+            dev->io_diag_rp_count, x->d_z, x->d_st, x->d_pt,
+            x->vp_x, x->vp_y, x->vp_h, x->sc_w, x->sc_h, px0, pxm);
    (void)a510_knl_report_text(&dev->knl, msg);
-   if (dev->io_diag_has_draw) {
-      snprintf(msg, sizeof(msg), "P A510 d%u i%u n%u v%u su%x bl%x vh%d t%u u%u s%u tx%x",
-               dev->io_diag_rp_count, dev->io_diag_d_idx ? 1u : 0u,
-               dev->io_diag_d_cnt, dev->io_diag_d_va, dev->io_diag_d_su,
-               dev->io_diag_d_bl, dev->io_diag_d_vh, dev->io_diag_d_tex,
-               dev->io_diag_d_ubo, dev->io_diag_d_ssbo, dev->io_diag_d_tx0);
+   if (x->has_draw) {
+      snprintf(msg, sizeof(msg), "P A510 x%u t%u vo%d i%u,%u,%u,%u s0=%x/%u/%x s1=%x/%x",
+               dev->io_diag_rp_count, x->idx_type, x->vtx_off,
+               x->idx_vals[0], x->idx_vals[1], x->idx_vals[2], x->idx_vals[3],
+               x->ssbo_iova_lo[0] >> 12, x->ssbo_size[0], x->ssbo_dw0[0],
+               x->ssbo_iova_lo[1] >> 12, x->ssbo_dw0[1]);
+      (void)a510_knl_report_text(&dev->knl, msg);
+      snprintf(msg, sizeof(msg), "P A510 p%u v%u/%u/%u/%x f%u/%u/%u/%x l%u/%u vx%x pc%u:%x",
+               dev->io_diag_rp_count, x->vs_ilen, x->vs_clen, x->vs_ssbo, x->vs_pos,
+               x->fs_ilen, x->fs_clen, x->fs_ssbo, x->fs_col0,
+               x->link_cnt, x->link_maxloc, x->vtx_regid, x->pc_dwords, x->pc0);
       (void)a510_knl_report_text(&dev->knl, msg);
    }
 }

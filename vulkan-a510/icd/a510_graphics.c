@@ -1021,16 +1021,18 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
                struct a510_image *im = fb->attachments[att]->image;
                a510_cmd_mark_written_mem(cmd, im->mem);
                if (s == 0u && c == 0u && (fb->width >= 512u || fb->height >= 512u)) {
-                  cmd->last_rp_w = fb->width;
-                  cmd->last_rp_h = fb->height;
-                  cmd->last_rp_pitch = fb->attachments[att]->pitch;
-                  cmd->last_rp_fmt = (uint32_t)fb->attachments[att]->format;
-                  cmd->last_rp_lo = (att < rp->attachment_count) ? (uint32_t)rp->attachments[att].load_op : 9u;
-                  cmd->last_rp_clr = 0u;
-                  cmd->last_rp_imported = (im->mem && im->mem->imported);
-                  cmd->last_rp_mapped = im->mem ? im->mem->mapped : NULL;
-                  cmd->last_rp_bytes = im->total_size;
-                  cmd->last_d_cap = false;
+                  memset(&cmd->xray, 0, sizeof(cmd->xray));
+                  cmd->xray.w = fb->width;
+                  cmd->xray.h = fb->height;
+                  cmd->xray.pitch = fb->attachments[att]->pitch;
+                  cmd->xray.fmt = (uint32_t)fb->attachments[att]->format;
+                  cmd->xray.lo = (att < rp->attachment_count) ? (uint32_t)rp->attachments[att].load_op : 9u;
+                  cmd->xray.mrt0_iova_lo = (uint32_t)(im->iova + fb->attachments[att]->offset);
+                  cmd->xray.imported = (im->mem && im->mem->imported);
+                  cmd->xray.mapped = (im->mem && im->mem->mapped)
+                     ? ((uint8_t *)im->mem->mapped + im->mem_offset + fb->attachments[att]->offset)
+                     : NULL;
+                  cmd->xray.bytes = im->total_size;
                }
             }
          }
@@ -1129,7 +1131,7 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
          uint32_t clear_dw[4] = { 0 };
          a510_pack_clear_color(&iv->fmt, &pRenderPassBegin->pClearValues[att].color, clear_dw);
          if (c == 0u && (fb->width >= 512u || fb->height >= 512u))
-            cmd->last_rp_clr = clear_dw[0];
+            cmd->xray.clr = clear_dw[0];
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
          a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0 + c));
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
@@ -1784,6 +1786,20 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0x000000fcu);
    a510_ib_push(ib, 0x00000000u);
 
+   if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
+      cmd->xray.vs_ilen = vs_instrlen;
+      cmd->xray.vs_clen = vs_constlen;
+      cmd->xray.vs_ssbo = vs->has_ssbo ? 1u : 0u;
+      cmd->xray.vs_pos = pos_regid;
+      cmd->xray.fs_ilen = fs_instrlen;
+      cmd->xray.fs_clen = fs_constlen;
+      cmd->xray.fs_ssbo = fs->has_ssbo ? 1u : 0u;
+      cmd->xray.fs_col0 = color_regid[0];
+      cmd->xray.link_cnt = l.cnt;
+      cmd->xray.link_maxloc = l.max_loc;
+      cmd->xray.vtx_regid = vertex_regid;
+   }
+
    return l.max_loc;
 }
 
@@ -2020,7 +2036,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
    }
 
    if (pl->num_textures > 0u) {
-      if (sb == SB4_FS_TEX && cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
+      if (sb == SB4_FS_TEX && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
          uint32_t tx_sample = 0u;
          for (uint32_t ti = 0u; ti < pl->num_textures && tx_sample == 0u; ++ti) {
             struct a510_image_view *tiv = views[ti];
@@ -2037,7 +2053,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
                }
             }
          }
-         cmd->last_d_tx0 = tx_sample;
+         cmd->xray.d_tx0 = tx_sample;
       }
       a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 12u * pl->num_textures);
       a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
@@ -2120,6 +2136,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
    if (pl && pl->num_ssbos > 0u) {
       uint64_t ssbo_iova[A510_MAX_SSBOS] = { 0 };
       uint32_t ssbo_size[A510_MAX_SSBOS] = { 0 };
+      uint32_t ssbo_dw0[A510_MAX_SSBOS] = { 0 };
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
          struct a510_descriptor_set *ds = cmd->gfx_sets[s];
          if (!ds || !ds->layout) continue;
@@ -2142,7 +2159,21 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                                  ? (e->range > dyn ? (e->range - dyn) : 0ull)
                                  : e->range;
                ssbo_size[slot] = (uint32_t)MIN2(rng, 0xFFFFFFFFull);
+               void *scpu = e->cpu_ptr;
+               if (!scpu && e->buffer && e->buffer->mem && e->buffer->mem->mapped)
+                  scpu = (uint8_t *)e->buffer->mem->mapped + e->buffer->mem_offset + e->buf_offset;
+               if (scpu && rng >= 4ull)
+                  memcpy(&ssbo_dw0[slot], (const uint8_t *)scpu + dyn, 4u);
+               else
+                  ssbo_dw0[slot] = 0xdead0000u | (scpu ? 1u : 0u);
             }
+         }
+      }
+      if (is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
+         for (uint32_t k = 0u; k < 2u; ++k) {
+            cmd->xray.ssbo_iova_lo[k] = (uint32_t)ssbo_iova[k];
+            cmd->xray.ssbo_size[k] = ssbo_size[k];
+            cmd->xray.ssbo_dw0[k] = ssbo_dw0[k];
          }
       }
       uint32_t cnt = pl->num_ssbos;
@@ -2508,22 +2539,33 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
 
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
-   if (cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
+   if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
       struct a510_pipeline *p = cmd->gfx_pipeline;
       struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
       VkViewport dvp = (p->dynamic_viewport && cmd->viewport_set) ? cmd->viewport :
-                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->last_rp_w,(float)cmd->last_rp_h,0,1});
-      cmd->last_d_cap = true;
-      cmd->last_d_idx = false;
-      cmd->last_d_cnt = vertexCount;
-      cmd->last_d_va = p->va_count;
-      cmd->last_d_su = p->gras_su_cntl;
-      cmd->last_d_z = p->rb_depth_cntl;
-      cmd->last_d_bl = p->rb_mrt_control[0];
-      cmd->last_d_vh = (int32_t)dvp.height;
-      cmd->last_d_tex = pl ? pl->num_textures : 0u;
-      cmd->last_d_ubo = pl ? pl->num_ubos : 0u;
-      cmd->last_d_ssbo = pl ? pl->num_ssbos : 0u;
+                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->xray.w,(float)cmd->xray.h,0,1});
+      VkRect2D dsc = (p->dynamic_scissor && cmd->scissor_set) ? cmd->scissor :
+                     (p->has_static_scissor ? p->static_scissor : (VkRect2D){{0,0},{cmd->xray.w,cmd->xray.h}});
+      cmd->xray.has_draw = true;
+      cmd->xray.d_idx = false;
+      cmd->xray.d_cnt = vertexCount;
+      cmd->xray.d_va = p->va_count;
+      cmd->xray.d_su = p->gras_su_cntl;
+      cmd->xray.d_z = p->rb_depth_cntl;
+      cmd->xray.d_st = p->rb_stencil_control;
+      cmd->xray.d_bl = p->rb_mrt_control[0];
+      cmd->xray.d_pt = (uint32_t)p->prim_type;
+      cmd->xray.vp_x = (int32_t)dvp.x;
+      cmd->xray.vp_y = (int32_t)dvp.y;
+      cmd->xray.vp_w = (int32_t)dvp.width;
+      cmd->xray.vp_h = (int32_t)dvp.height;
+      cmd->xray.sc_w = dsc.extent.width;
+      cmd->xray.sc_h = dsc.extent.height;
+      cmd->xray.pc_dwords = p->vs_push_dwords;
+      memcpy(&cmd->xray.pc0, cmd->push_consts, 4u);
+      cmd->xray.d_tex = pl ? pl->num_textures : 0u;
+      cmd->xray.d_ubo = pl ? pl->num_ubos : 0u;
+      cmd->xray.d_ssbo = pl ? pl->num_ssbos : 0u;
    }
 
    A510IbWriter *ib = &cmd->ib;
@@ -2561,24 +2603,6 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
 
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
-   if (cmd->last_rp_w >= 512u && !cmd->last_d_cap) {
-      struct a510_pipeline *p = cmd->gfx_pipeline;
-      struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
-      VkViewport dvp = (p->dynamic_viewport && cmd->viewport_set) ? cmd->viewport :
-                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->last_rp_w,(float)cmd->last_rp_h,0,1});
-      cmd->last_d_cap = true;
-      cmd->last_d_idx = true;
-      cmd->last_d_cnt = indexCount;
-      cmd->last_d_va = p->va_count;
-      cmd->last_d_su = p->gras_su_cntl;
-      cmd->last_d_z = p->rb_depth_cntl;
-      cmd->last_d_bl = p->rb_mrt_control[0];
-      cmd->last_d_vh = (int32_t)dvp.height;
-      cmd->last_d_tex = pl ? pl->num_textures : 0u;
-      cmd->last_d_ubo = pl ? pl->num_ubos : 0u;
-      cmd->last_d_ssbo = pl ? pl->num_ssbos : 0u;
-   }
-
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
    enum a4xx_index_size idx_sz = (cmd->index_type == VK_INDEX_TYPE_UINT16)
                                     ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT;
@@ -2586,6 +2610,49 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    uint64_t idx_addr = cmd->index_buffer->iova + idx_off;
    uint64_t rem_bytes = (cmd->index_buffer->vk.size > idx_off) ? (cmd->index_buffer->vk.size - idx_off) : 0ull;
    uint32_t max_indices = (uint32_t)(rem_bytes / idx_bytes);
+
+   if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
+      struct a510_pipeline *p = cmd->gfx_pipeline;
+      struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
+      VkViewport dvp = (p->dynamic_viewport && cmd->viewport_set) ? cmd->viewport :
+                       (p->has_static_viewport ? p->static_viewport : (VkViewport){0,0,(float)cmd->xray.w,(float)cmd->xray.h,0,1});
+      VkRect2D dsc = (p->dynamic_scissor && cmd->scissor_set) ? cmd->scissor :
+                     (p->has_static_scissor ? p->static_scissor : (VkRect2D){{0,0},{cmd->xray.w,cmd->xray.h}});
+      cmd->xray.has_draw = true;
+      cmd->xray.d_idx = true;
+      cmd->xray.d_cnt = indexCount;
+      cmd->xray.d_va = p->va_count;
+      cmd->xray.d_su = p->gras_su_cntl;
+      cmd->xray.d_z = p->rb_depth_cntl;
+      cmd->xray.d_st = p->rb_stencil_control;
+      cmd->xray.d_bl = p->rb_mrt_control[0];
+      cmd->xray.d_pt = (uint32_t)p->prim_type;
+      cmd->xray.vp_x = (int32_t)dvp.x;
+      cmd->xray.vp_y = (int32_t)dvp.y;
+      cmd->xray.vp_w = (int32_t)dvp.width;
+      cmd->xray.vp_h = (int32_t)dvp.height;
+      cmd->xray.sc_w = dsc.extent.width;
+      cmd->xray.sc_h = dsc.extent.height;
+      cmd->xray.idx_type = (uint32_t)cmd->index_type;
+      cmd->xray.vtx_off = vertexOffset;
+      for (uint32_t k = 0u; k < 4u; ++k) cmd->xray.idx_vals[k] = 999u;
+      if (cmd->index_buffer->mem && cmd->index_buffer->mem->mapped) {
+         const uint8_t *ip = (const uint8_t *)cmd->index_buffer->mem->mapped + cmd->index_buffer->mem_offset + idx_off;
+         uint32_t cnt = MIN2(indexCount, 4u);
+         for (uint32_t k = 0u; k < cnt && (k + 1u) * idx_bytes <= rem_bytes; ++k) {
+            if (idx_bytes == 2u) {
+               uint16_t v16 = 0u; memcpy(&v16, ip + k * 2u, 2u); cmd->xray.idx_vals[k] = v16;
+            } else {
+               uint32_t v32 = 0u; memcpy(&v32, ip + k * 4u, 4u); cmd->xray.idx_vals[k] = v32;
+            }
+         }
+      }
+      cmd->xray.pc_dwords = p->vs_push_dwords;
+      memcpy(&cmd->xray.pc0, cmd->push_consts, 4u);
+      cmd->xray.d_tex = pl ? pl->num_textures : 0u;
+      cmd->xray.d_ubo = pl ? pl->num_ubos : 0u;
+      cmd->xray.d_ssbo = pl ? pl->num_ssbos : 0u;
+   }
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);

@@ -108,6 +108,28 @@ struct a510_queue {
    struct a510_device *device;
 };
 
+struct a510_rp_xray {
+   uint32_t w, h, pitch, fmt, lo, clr;
+   uint32_t mrt0_iova_lo;
+   bool imported;
+   void *mapped;
+   uint64_t bytes;
+   bool has_draw;
+   bool d_idx;
+   uint32_t d_cnt, d_va, d_su, d_z, d_st, d_bl, d_pt;
+   int32_t vp_x, vp_y, vp_w, vp_h;
+   uint32_t sc_w, sc_h;
+   uint32_t idx_type;
+   int32_t vtx_off;
+   uint32_t idx_vals[4];
+   uint32_t ssbo_iova_lo[2], ssbo_size[2], ssbo_dw0[2];
+   uint32_t pc_dwords, pc0;
+   uint32_t vs_ilen, vs_clen, vs_ssbo, vs_pos;
+   uint32_t fs_ilen, fs_clen, fs_ssbo, fs_col0;
+   uint32_t link_cnt, link_maxloc, vtx_regid;
+   uint32_t d_tex, d_ubo, d_ssbo, d_tx0;
+};
+
 struct a510_device {
    struct vk_device vk;
    struct a510_physical_device *pdev;
@@ -136,31 +158,7 @@ struct a510_device {
    uint32_t io_diag_rp_count;
    uint32_t io_diag_reports_sent;
    uint64_t io_diag_fence;
-   uint32_t io_diag_w;
-   uint32_t io_diag_h;
-   uint32_t io_diag_pitch;
-   uint32_t io_diag_fmt;
-   uint32_t io_diag_lo;
-   uint32_t io_diag_clr;
-   uint32_t io_diag_dirty;
-   uint32_t io_diag_draws;
-   uint32_t io_diag_b2d;
-   bool io_diag_imp;
-   void *io_diag_mapped;
-   uint64_t io_diag_bytes;
-   /* Captured first draw state inside the diagnosed large render pass */
-   bool io_diag_has_draw;
-   bool io_diag_d_idx;
-   uint32_t io_diag_d_cnt;
-   uint32_t io_diag_d_va;
-   uint32_t io_diag_d_su;
-   uint32_t io_diag_d_z;
-   uint32_t io_diag_d_bl;
-   int32_t io_diag_d_vh;
-   uint32_t io_diag_d_tex;
-   uint32_t io_diag_d_ubo;
-   uint32_t io_diag_d_ssbo;
-   uint32_t io_diag_d_tx0;
+   struct a510_rp_xray io_xray;
 };
 
 struct a510_sync {
@@ -458,27 +456,7 @@ struct a510_cmd_buffer {
    /* Per-command-buffer diagnostic counters for first large frame */
    uint32_t draw_count;
    uint32_t blit2d_count;
-   uint32_t last_rp_w;
-   uint32_t last_rp_h;
-   uint32_t last_rp_pitch;
-   uint32_t last_rp_fmt;
-   uint32_t last_rp_lo;
-   uint32_t last_rp_clr;
-   bool last_rp_imported;
-   void *last_rp_mapped;
-   uint64_t last_rp_bytes;
-   bool last_d_cap;
-   bool last_d_idx;
-   uint32_t last_d_cnt;
-   uint32_t last_d_va;
-   uint32_t last_d_su;
-   uint32_t last_d_z;
-   uint32_t last_d_bl;
-   int32_t last_d_vh;
-   uint32_t last_d_tex;
-   uint32_t last_d_ubo;
-   uint32_t last_d_ssbo;
-   uint32_t last_d_tx0;
+   struct a510_rp_xray xray;
 
    /* Imported host BOs written by this command buffer (for selective KMD bounce writeback) */
    uint64_t dirty_imports[15];
