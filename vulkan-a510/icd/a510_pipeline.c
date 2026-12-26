@@ -239,8 +239,11 @@ a510_DestroyPipeline(VkDevice _device, VkPipeline _pipeline, const VkAllocationC
    VK_FROM_HANDLE(a510_pipeline, pipe, _pipeline);
    if (!pipe)
       return;
-   if (dev->last_submitted_fence)
-      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
+   bool has_owned_bo = pipe->shader_bo.handle || pipe->shader_const_bo.handle ||
+                       pipe->vs_bo.handle || pipe->vs_const_bo.handle ||
+                       pipe->fs_bo.handle || pipe->fs_const_bo.handle;
+   if (has_owned_bo && dev->last_submitted_fence)
+      (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 2000000000ull);
    if (pipe->shader_bo.handle)
       (void)a510_knl_bo_free(&dev->knl, &pipe->shader_bo);
    if (pipe->shader_const_bo.handle)

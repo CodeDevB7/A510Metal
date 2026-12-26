@@ -65,8 +65,8 @@
 #define A510_MAX_SUBPASSES          8u
 #define A510_MAX_MIPS               15u
 #define A510_MAX_PUSH_CONST_BYTES   128u
-#define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB chunk (chains up to 32 chunks = 4 MiB) */
-#define A510_MAX_CMD_CHUNKS         32u
+#define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB chunk (chains up to 64 chunks = 8 MiB) */
+#define A510_MAX_CMD_CHUNKS         64u
 #define A510_SHADER_ARENA_BYTES     (2u * 1024u * 1024u) /* 2 MiB shared shader BO */
 
 struct a510_image_view;
@@ -149,13 +149,14 @@ struct a510_device {
    simple_mtx_t pvtmem_mtx;
    simple_mtx_t submit_mtx;
    uint64_t last_submitted_fence;
+   uint64_t completed_fence;
    uint32_t max_submit_dwords;
    uint32_t last_submit_dwords;
    uint32_t last_submit_slices;
    uint32_t wait_timeout_streak;
    bool hang_reported;
    bool pvtmem_reported;
-   bool oom_reported;
+   uint32_t oom_reports;
    uint32_t io_diag_rp_count;
    uint32_t io_diag_reports_sent;
    uint64_t io_diag_fence;
@@ -424,6 +425,7 @@ struct a510_cmd_buffer {
    A510IbWriter ib;
    bool has_ib;
    bool ib_overflow;
+   uint64_t last_submit_fence;
 
    /* Bound compute state */
    struct a510_pipeline *compute_pipeline;
@@ -451,6 +453,25 @@ struct a510_cmd_buffer {
    bool blend_constants_set;
    uint8_t stencil_ref[2];
    bool gfx_prog_dirty;
+   bool gfx_rp_dirty;
+   bool gfx_vp_dirty;
+   bool gfx_sc_dirty;
+   bool gfx_blend_const_dirty;
+   bool gfx_stencil_dirty;
+   bool gfx_vtx_dirty;
+   bool gfx_desc_dirty;
+   bool gfx_push_dirty;
+   bool emitted_vp_valid;
+   float emitted_vp[6];
+   bool emitted_sc_valid;
+   uint32_t emitted_sc[4];
+   bool emitted_dp_valid;
+   uint32_t emitted_dp_fv;
+   uint32_t emitted_dp_fi;
+   bool emitted_dp_idx;
+   uint32_t gfx_cached_max_loc;
+   uint32_t gfx_cached_vs_const_dw;
+   uint32_t gfx_cached_fs_const_dw;
    bool gfx_restore_emitted;
 
    /* Active render pass */
@@ -465,10 +486,13 @@ struct a510_cmd_buffer {
    uint32_t blit2d_count;
    struct a510_rp_xray xray;
 
-   /* Imported host BOs written by this command buffer (for selective KMD bounce writeback) */
+   /* Imported host BOs written/read by this command buffer (for selective KMD bounce sync) */
    uint64_t dirty_imports[15];
    uint32_t dirty_import_count;
    bool dirty_import_overflow;
+   uint64_t read_imports[15];
+   uint32_t read_import_count;
+   bool read_import_overflow;
 };
 
 struct a510_query_pool {
@@ -514,6 +538,7 @@ extern const struct vk_sync_type a510_sync_type;
 extern const struct vk_command_buffer_ops a510_cmd_buffer_ops;
 
 VkResult a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit);
+int a510_device_wait_fence(struct a510_device *dev, uint64_t fence, uint64_t timeout_ns);
 void a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence);
 bool a510_cmd_ensure_space(struct a510_cmd_buffer *cmd, size_t min_dwords);
 struct a510_format_info a510_get_format_info(VkFormat format);
@@ -592,6 +617,42 @@ static inline void a510_cmd_mark_written_mem(struct a510_cmd_buffer *cmd,
                                              const struct a510_device_memory *mem) {
    if (mem && mem->imported && mem->bo.handle)
       a510_cmd_mark_written_handle(cmd, mem->bo.handle);
+}
+
+static inline void a510_cmd_mark_read_handle(struct a510_cmd_buffer *cmd, uint64_t handle) {
+   if (!cmd || handle == 0ull || cmd->read_import_overflow) return;
+   for (uint32_t i = 0u; i < cmd->read_import_count; ++i) {
+      if (cmd->read_imports[i] == handle) return;
+   }
+   if (cmd->read_import_count < 15u) {
+      cmd->read_imports[cmd->read_import_count++] = handle;
+   } else {
+      cmd->read_import_overflow = true;
+   }
+}
+
+static inline void a510_cmd_mark_read_mem(struct a510_cmd_buffer *cmd,
+                                          const struct a510_device_memory *mem) {
+   if (mem && mem->imported && mem->bo.handle)
+      a510_cmd_mark_read_handle(cmd, mem->bo.handle);
+}
+
+static inline void a510_cmd_mark_gfx_all_dirty(struct a510_cmd_buffer *cmd, bool reset_cached_vp_sc) {
+   if (!cmd) return;
+   cmd->gfx_prog_dirty = true;
+   cmd->gfx_rp_dirty = true;
+   cmd->gfx_vp_dirty = true;
+   cmd->gfx_sc_dirty = true;
+   cmd->gfx_blend_const_dirty = true;
+   cmd->gfx_stencil_dirty = true;
+   cmd->gfx_vtx_dirty = true;
+   cmd->gfx_desc_dirty = true;
+   cmd->gfx_push_dirty = true;
+   cmd->emitted_dp_valid = false;
+   if (reset_cached_vp_sc) {
+      cmd->emitted_vp_valid = false;
+      cmd->emitted_sc_valid = false;
+   }
 }
 
 #endif

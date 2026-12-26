@@ -65,40 +65,29 @@ a510_sync_move(struct vk_device *vk_dev, struct vk_sync *vk_dst, struct vk_sync 
    return VK_SUCCESS;
 }
 
+int
+a510_device_wait_fence(struct a510_device *dev, uint64_t fence, uint64_t timeout_ns)
+{
+   if (!dev || fence == 0ull)
+      return 0;
+   uint64_t done = __atomic_load_n(&dev->completed_fence, __ATOMIC_ACQUIRE);
+   if (fence <= done)
+      return 0;
+   int rc = a510_knl_wait_fence(&dev->knl, fence, timeout_ns);
+   if (rc == 0) {
+      while (fence > done &&
+             !__atomic_compare_exchange_n(&dev->completed_fence, &done, fence, true,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+      }
+   }
+   return rc;
+}
+
 void
 a510_maybe_report_io_diag(struct a510_device *dev, uint64_t retired_fence)
 {
-   if (!dev || dev->io_diag_fence == 0ull || retired_fence < dev->io_diag_fence)
-      return;
-   dev->io_diag_fence = 0ull;
-   dev->io_diag_reports_sent++;
-   const struct a510_rp_xray *x = &dev->io_xray;
-   uint32_t px0 = 0u, pxm = 0u;
-   if (x->mapped && x->bytes >= 256ull) {
-      const uint32_t *px = (const uint32_t *)x->mapped;
-      uint64_t total_px = x->bytes / 4ull;
-      px0 = px[0];
-      pxm = px[total_px / 2ull];
-   }
-   char msg[64];
-   snprintf(msg, sizeof(msg), "P A510 r%u z%x/%x pt%u vp%d,%d,%d sc%u,%u p%x/%x",
-            dev->io_diag_rp_count, x->d_z, x->d_st, x->d_pt,
-            x->vp_x, x->vp_y, x->vp_h, x->sc_w, x->sc_h, px0, pxm);
-   (void)a510_knl_report_text(&dev->knl, msg);
-   if (x->has_draw) {
-      snprintf(msg, sizeof(msg), "P A510 x%u u%u/s%u i%u,%u,%u s0=%x/%u d=%x,%x",
-               dev->io_diag_rp_count, x->d_ubo, x->d_ssbo,
-               x->idx_vals[0], x->idx_vals[1], x->idx_vals[2],
-               x->ssbo_iova_lo[0] >> 12, x->ssbo_size[0],
-               x->d_ubo > 0u ? x->ubo0_dw0 : x->s0_pc0,
-               x->d_ubo > 0u ? x->ubo0_dw1 : x->s0_pc1);
-      (void)a510_knl_report_text(&dev->knl, msg);
-      snprintf(msg, sizeof(msg), "P A510 p%u v%u/%u/%u/%x f%u/%u/%u/%x l%u/%u vx%x pc%u:%x",
-               dev->io_diag_rp_count, x->vs_ilen, x->vs_clen, x->vs_ssbo, x->vs_pos,
-               x->fs_ilen, x->fs_clen, x->fs_ssbo, x->fs_col0,
-               x->link_cnt, x->link_maxloc, x->vtx_regid, x->pc_dwords, x->pc0);
-      (void)a510_knl_report_text(&dev->knl, msg);
-   }
+   (void)dev;
+   (void)retired_fence;
 }
 
 static VkResult
@@ -122,7 +111,7 @@ a510_sync_wait(struct vk_device *vk_dev,
    uint64_t rel_ns = (abs_timeout_ns == OS_TIMEOUT_INFINITE)
                         ? 5000000000ull
                         : (abs_timeout_ns > now ? abs_timeout_ns - now : 0ull);
-   int rc = a510_knl_wait_fence(&dev->knl, sync->fence, rel_ns);
+   int rc = a510_device_wait_fence(dev, sync->fence, rel_ns);
    if (rc == 0) {
       sync->signaled = true;
       dev->wait_timeout_streak = 0u;
@@ -414,7 +403,7 @@ a510_enumerate_devices(struct vk_instance *vk_inst)
    pdev->vk.supported_sync_types = pdev->sync_types;
 
    pdev->mem_props.memoryHeapCount = 1u;
-   pdev->mem_props.memoryHeaps[0].size = 224ull * 1024ull * 1024ull;
+   pdev->mem_props.memoryHeaps[0].size = 256ull * 1024ull * 1024ull;
    pdev->mem_props.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
    pdev->mem_props.memoryTypeCount = 1u;
    pdev->mem_props.memoryTypes[0].heapIndex = 0u;
@@ -647,7 +636,7 @@ a510_QueueWaitIdle(VkQueue _queue)
    VK_FROM_HANDLE(a510_queue, q, _queue);
    struct a510_device *dev = q->device;
    if (dev->last_submitted_fence)
-      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 5000000000ull);
+      (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 5000000000ull);
    return VK_SUCCESS;
 }
 
@@ -656,7 +645,7 @@ a510_DeviceWaitIdle(VkDevice _device)
 {
    VK_FROM_HANDLE(a510_device, dev, _device);
    if (dev->last_submitted_fence)
-      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 5000000000ull);
+      (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 5000000000ull);
    return VK_SUCCESS;
 }
 
@@ -1102,8 +1091,8 @@ a510_AllocateMemory(VkDevice _device,
    }
 
    if (rc != 0) {
-      if (!dev->oom_reported) {
-         dev->oom_reported = true;
+      if (dev->oom_reports < 4u) {
+         dev->oom_reports++;
          char msg[64];
          snprintf(msg, sizeof(msg), "P A510 oom sz=%uKiB imp=%u rc=0x%x",
                   (uint32_t)(size >> 10), mem->imported ? 1u : 0u, (unsigned)rc);
@@ -1125,7 +1114,7 @@ a510_FreeMemory(VkDevice _device, VkDeviceMemory _mem, const VkAllocationCallbac
    if (!mem)
       return;
    if (dev->last_submitted_fence)
-      (void)a510_knl_wait_fence(&dev->knl, dev->last_submitted_fence, 2000000000ull);
+      (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 2000000000ull);
    (void)a510_knl_bo_free(&dev->knl, &mem->bo);
    vk_object_free(&dev->vk, pAllocator, mem);
 }

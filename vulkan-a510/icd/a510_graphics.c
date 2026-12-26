@@ -1019,11 +1019,16 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    cmd->subpass_idx = 0u;
    cmd->framebuffer = fb;
    cmd->render_area = pRenderPassBegin->renderArea;
-   cmd->gfx_prog_dirty = true;
+   a510_cmd_mark_gfx_all_dirty(cmd, true);
 
    /* Mark any imported host attachment BOs (e.g., IOSurface render targets) dirty for KMD writeback,
-    * across ALL subpasses of this render pass so multi-subpass targets are always covered. */
+    * across ALL subpasses of this render pass so multi-subpass targets are always covered.
+    * Only mark READ when LOAD_OP_LOAD or partial renderArea so KMD skips CPU->DMA copy on full CLEAR! */
    if (rp && fb) {
+      bool full_area = (pRenderPassBegin->renderArea.offset.x <= 0 &&
+                        pRenderPassBegin->renderArea.offset.y <= 0 &&
+                        pRenderPassBegin->renderArea.extent.width >= fb->width &&
+                        pRenderPassBegin->renderArea.extent.height >= fb->height);
       for (uint32_t s = 0u; s < rp->subpass_count; ++s) {
          const struct a510_rp_subpass *sp = &rp->subpasses[s];
          for (uint32_t c = 0u; c < sp->color_count; ++c) {
@@ -1032,26 +1037,23 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
                 fb->attachments[att] && fb->attachments[att]->image) {
                struct a510_image *im = fb->attachments[att]->image;
                a510_cmd_mark_written_mem(cmd, im->mem);
-               if (s == 0u && c == 0u && (fb->width >= 512u || fb->height >= 512u)) {
-                  memset(&cmd->xray, 0, sizeof(cmd->xray));
-                  cmd->xray.w = fb->width;
-                  cmd->xray.h = fb->height;
-                  cmd->xray.pitch = fb->attachments[att]->pitch;
-                  cmd->xray.fmt = (uint32_t)fb->attachments[att]->format;
-                  cmd->xray.lo = (att < rp->attachment_count) ? (uint32_t)rp->attachments[att].load_op : 9u;
-                  cmd->xray.mrt0_iova_lo = (uint32_t)(im->iova + fb->attachments[att]->offset);
-                  cmd->xray.imported = (im->mem && im->mem->imported);
-                  cmd->xray.mapped = (im->mem && im->mem->mapped)
-                     ? ((uint8_t *)im->mem->mapped + im->mem_offset + fb->attachments[att]->offset)
-                     : NULL;
-                  cmd->xray.bytes = im->total_size;
+               if (!full_area || (att < rp->attachment_count &&
+                                  rp->attachments[att].load_op == VK_ATTACHMENT_LOAD_OP_LOAD)) {
+                  a510_cmd_mark_read_mem(cmd, im->mem);
                }
             }
          }
          if (sp->depth_attachment != VK_ATTACHMENT_UNUSED &&
              sp->depth_attachment < fb->attachment_count &&
              fb->attachments[sp->depth_attachment] && fb->attachments[sp->depth_attachment]->image) {
-            a510_cmd_mark_written_mem(cmd, fb->attachments[sp->depth_attachment]->image->mem);
+            uint32_t zatt = sp->depth_attachment;
+            struct a510_image *zim = fb->attachments[zatt]->image;
+            a510_cmd_mark_written_mem(cmd, zim->mem);
+            if (!full_area || (zatt < rp->attachment_count &&
+                               (rp->attachments[zatt].load_op == VK_ATTACHMENT_LOAD_OP_LOAD ||
+                                rp->attachments[zatt].stencil_load_op == VK_ATTACHMENT_LOAD_OP_LOAD))) {
+               a510_cmd_mark_read_mem(cmd, zim->mem);
+            }
          }
       }
    }
@@ -1257,6 +1259,7 @@ a510_CmdNextSubpass2(VkCommandBuffer commandBuffer,
       cmd->subpass_idx++;
       a510_emit_mrt_and_zs(cmd);
    }
+   a510_cmd_mark_gfx_all_dirty(cmd, true);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1302,6 +1305,7 @@ a510_CmdBindVertexBuffers(VkCommandBuffer commandBuffer,
          VK_FROM_HANDLE(a510_buffer, buf, pBuffers[i]);
          cmd->vertex_buffers[idx] = buf;
          cmd->vertex_offsets[idx] = pOffsets ? pOffsets[i] : 0ull;
+         cmd->gfx_vtx_dirty = true;
       }
    }
 }
@@ -1329,6 +1333,7 @@ a510_CmdSetViewport(VkCommandBuffer commandBuffer,
    if (firstViewport == 0u && viewportCount > 0u && pViewports) {
       cmd->viewport = pViewports[0];
       cmd->viewport_set = true;
+      cmd->gfx_vp_dirty = true;
    }
 }
 
@@ -1342,6 +1347,7 @@ a510_CmdSetScissor(VkCommandBuffer commandBuffer,
    if (firstScissor == 0u && scissorCount > 0u && pScissors) {
       cmd->scissor = pScissors[0];
       cmd->scissor_set = true;
+      cmd->gfx_sc_dirty = true;
    }
 }
 
@@ -1351,6 +1357,7 @@ a510_CmdSetBlendConstants(VkCommandBuffer commandBuffer, const float blendConsta
    VK_FROM_HANDLE(a510_cmd_buffer, cmd, commandBuffer);
    memcpy(cmd->blend_constants, blendConstants, sizeof(cmd->blend_constants));
    cmd->blend_constants_set = true;
+   cmd->gfx_blend_const_dirty = true;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1361,6 +1368,7 @@ a510_CmdSetStencilReference(VkCommandBuffer commandBuffer, VkStencilFaceFlags fa
       cmd->stencil_ref[0] = (uint8_t)(reference & 0xFFu);
    if (faceMask & VK_STENCIL_FACE_BACK_BIT)
       cmd->stencil_ref[1] = (uint8_t)(reference & 0xFFu);
+   cmd->gfx_stencil_dirty = true;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1413,7 +1421,7 @@ a510_emit_stage_consts(A510IbWriter *ib,
                        const uint32_t *dwords,
                        uint32_t num_dwords)
 {
-   uint32_t aligned = align(num_dwords, 16u); /* 4 vec4s = 16 dwords on A510 */
+   uint32_t aligned = align(num_dwords, 4u); /* SS4_DIRECT takes 1-vec4 (4-dword) units per Mesa fd5_emit_const_user */
    if (aligned == 0u)
       return;
    a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + aligned);
@@ -1850,6 +1858,7 @@ a510_emit_vertex_inputs(struct a510_cmd_buffer *cmd)
          continue;
 
       struct a510_buffer *buf = cmd->vertex_buffers[va->binding];
+      a510_cmd_mark_read_mem(cmd, buf->mem);
       uint64_t off = cmd->vertex_offsets[va->binding] + va->offset;
       uint64_t addr = buf->iova + off;
       uint32_t size = (buf->vk.size > off) ? (uint32_t)MIN2(buf->vk.size - off, 0xFFFFFFFFull) : 0u;
@@ -1923,6 +1932,7 @@ a510_emit_storage_images(struct a510_cmd_buffer *cmd,
       struct a510_image_view *iv = imgs[idx];
       if (!iv || !iv->image)
          continue;
+      a510_cmd_mark_read_mem(cmd, iv->image->mem);
       a510_cmd_mark_written_mem(cmd, iv->image->mem);
       uint64_t iova = iv->image->iova + iv->offset;
       uint32_t depth = (iv->view_type == VK_IMAGE_VIEW_TYPE_3D)
@@ -1993,12 +2003,15 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
 {
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : cmd->gfx_pipeline->layout;
+   bool stage_uses_tex = (v && (v->num_samp > 0 || v->image_mapping.num_tex > 0));
    uint32_t total_tex = pl ? pl->num_textures : 0u;
    if (v && v->image_mapping.num_tex > total_tex)
       total_tex = v->image_mapping.num_tex;
-   if (!pl || (total_tex == 0u && pl->num_samplers == 0u)) {
-      a510_ib_pkt4(ib, tex_count_reg, 1u);
-      a510_ib_push(ib, 0u);
+   if (!stage_uses_tex || !pl || (total_tex == 0u && pl->num_samplers == 0u)) {
+      if (cmd->gfx_prog_dirty) {
+         a510_ib_pkt4(ib, tex_count_reg, 1u);
+         a510_ib_push(ib, 0u);
+      }
       return;
    }
 
@@ -2078,6 +2091,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
       for (uint32_t i = 0u; i < pl->num_textures; ++i) {
          struct a510_image_view *iv = views[i];
          if (iv && iv->image) {
+            a510_cmd_mark_read_mem(cmd, iv->image->mem);
             uint64_t iova = iv->image->iova + iv->offset;
             a510_ib_push(ib, iv->texconst[0]);
             a510_ib_push(ib, iv->texconst[1]);
@@ -2105,6 +2119,7 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                                 uint32_t push_dwords,
                                 uint32_t max_const_dw,
                                 bool is_vs,
+                                bool emit_ssbos,
                                 uint32_t first_vertex,
                                 uint32_t first_instance,
                                 bool indexed)
@@ -2112,6 +2127,38 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
    A510IbWriter *ib = &cmd->ib;
    struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : cmd->gfx_pipeline->layout;
    const struct ir3_const_state *cs = ir3_const_state(v);
+
+   /* Fast path when pipeline and descriptor sets are unchanged since previous draw:
+    * immediates, consts_ubo, UBOs, SSBOs, and storage images are already resident in HLSQ/SP!
+    * Only push constants and VS driver params (if changed) need tiny targeted updates. */
+   if (!cmd->gfx_prog_dirty && !cmd->gfx_desc_dirty) {
+      if (cmd->gfx_push_dirty && push_dwords > 0u) {
+         uint32_t n = MIN2(push_dwords, max_const_dw ? max_const_dw : 1024u);
+         if (n > 0u)
+            a510_emit_stage_consts(ib, sb_shader, 0u, (const uint32_t *)cmd->push_consts, n);
+      }
+      if (is_vs && ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS, v->constlen) &&
+          (!cmd->emitted_dp_valid || cmd->emitted_dp_fv != first_vertex ||
+           cmd->emitted_dp_fi != first_instance || cmd->emitted_dp_idx != indexed)) {
+         struct ir3_driver_params_vs dp = {
+            .draw_id = 0u,
+            .vtxid_base = first_vertex,
+            .instid_base = first_instance,
+            .vtxcnt_max = 0u,
+            .is_indexed_draw = indexed ? ~0u : 0u,
+         };
+         uint32_t base_vec4 = cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+         uint32_t n = MIN2(cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 * 4u,
+                           (uint32_t)(sizeof(dp) / 4u));
+         if (n > 0u)
+            a510_emit_stage_consts(ib, sb_shader, base_vec4, (const uint32_t *)&dp, n);
+         cmd->emitted_dp_valid = true;
+         cmd->emitted_dp_fv = first_vertex;
+         cmd->emitted_dp_fi = first_instance;
+         cmd->emitted_dp_idx = indexed;
+      }
+      return;
+   }
 
    /* Gather bound UBO addresses/CPU pointers */
    uint64_t ubo_iova[A510_MAX_UBOS] = { 0 };
@@ -2132,6 +2179,8 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                uint32_t idx = db->entry_offset + elem;
                uint32_t dyn = cmd->gfx_dyn_offsets[s][idx];
                const struct a510_descriptor_entry *e = &ds->entries[idx];
+               if (e->buffer)
+                  a510_cmd_mark_read_mem(cmd, e->buffer->mem);
                ubo_iova[slot] = e->iova + dyn;
                ubo_range[slot] = e->whole_size
                                     ? (e->range > dyn ? (e->range - dyn) : 0ull)
@@ -2143,22 +2192,12 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
             }
          }
       }
-      if (is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw && ubo_cpu[0]) {
-         uint32_t pc_off = 0u;
-         if (push_dwords > 0u) memcpy(&pc_off, cmd->push_consts, 4u);
-         uint64_t off = (pc_off + 8ull <= ubo_range[0]) ? (uint64_t)pc_off : 0ull;
-         if (off + 8ull <= ubo_range[0]) {
-            memcpy(&cmd->xray.ubo0_dw0, (const uint8_t *)ubo_cpu[0] + off, 4u);
-            memcpy(&cmd->xray.ubo0_dw1, (const uint8_t *)ubo_cpu[0] + off + 4u, 4u);
-         }
-      }
    }
 
-   /* SSBO descriptors (if any) */
-   if (pl && pl->num_ssbos > 0u) {
+   /* SSBO descriptors (SB4_SSBO is shared between VS and FS; emit ONCE per dirty draw!) */
+   if (emit_ssbos && pl && pl->num_ssbos > 0u) {
       uint64_t ssbo_iova[A510_MAX_SSBOS] = { 0 };
       uint32_t ssbo_size[A510_MAX_SSBOS] = { 0 };
-      uint32_t ssbo_dw0[A510_MAX_SSBOS] = { 0 };
       for (uint32_t s = 0u; s < pl->set_count; ++s) {
          struct a510_descriptor_set *ds = cmd->gfx_sets[s];
          if (!ds || !ds->layout) continue;
@@ -2173,39 +2212,16 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
                uint32_t idx = db->entry_offset + elem;
                uint32_t dyn = cmd->gfx_dyn_offsets[s][idx];
                const struct a510_descriptor_entry *e = &ds->entries[idx];
-               if (e->buffer)
+               if (e->buffer) {
+                  a510_cmd_mark_read_mem(cmd, e->buffer->mem);
                   a510_cmd_mark_written_mem(cmd, e->buffer->mem);
+               }
                ssbo_iova[slot] = e->iova + dyn;
-               /* Vulkan spec: dynamic offset shifts window; explicit range is NOT reduced by dyn! */
                uint64_t rng = e->whole_size
                                  ? (e->range > dyn ? (e->range - dyn) : 0ull)
                                  : e->range;
                ssbo_size[slot] = (uint32_t)MIN2(rng, 0xFFFFFFFFull);
-               void *scpu = e->cpu_ptr;
-               if (!scpu && e->buffer && e->buffer->mem && e->buffer->mem->mapped)
-                  scpu = (uint8_t *)e->buffer->mem->mapped + e->buffer->mem_offset + e->buf_offset;
-               if (scpu && rng >= 4ull) {
-                  memcpy(&ssbo_dw0[slot], (const uint8_t *)scpu + dyn, 4u);
-                  if (slot == 0u && is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
-                     uint32_t pc_off = 0u;
-                     if (push_dwords > 0u) memcpy(&pc_off, cmd->push_consts, 4u);
-                     uint64_t off = (pc_off + 8ull <= rng) ? (uint64_t)pc_off : 0ull;
-                     if (off + 8ull <= rng) {
-                        memcpy(&cmd->xray.s0_pc0, (const uint8_t *)scpu + dyn + off, 4u);
-                        memcpy(&cmd->xray.s0_pc1, (const uint8_t *)scpu + dyn + off + 4u, 4u);
-                     }
-                  }
-               } else {
-                  ssbo_dw0[slot] = 0xdead0000u | (scpu ? 1u : 0u);
-               }
             }
-         }
-      }
-      if (is_vs && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
-         for (uint32_t k = 0u; k < 2u; ++k) {
-            cmd->xray.ssbo_iova_lo[k] = (uint32_t)ssbo_iova[k];
-            cmd->xray.ssbo_size[k] = ssbo_size[k];
-            cmd->xray.ssbo_dw0[k] = ssbo_dw0[k];
          }
       }
       uint32_t cnt = pl->num_ssbos;
@@ -2260,6 +2276,10 @@ a510_emit_gfx_ubos_ssbos_consts(struct a510_cmd_buffer *cmd,
          memcpy(&cbuf[base], &dp, n * 4u);
          if (base + n > max_dw) max_dw = base + n;
       }
+      cmd->emitted_dp_valid = true;
+      cmd->emitted_dp_fv = first_vertex;
+      cmd->emitted_dp_fi = first_instance;
+      cmd->emitted_dp_idx = indexed;
    }
 
    /* Lowered shader constant_data (and unaligned UBO fallback only; aligned UBOs use GPU SS4_INDIRECT below
@@ -2365,172 +2385,209 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
    struct a510_pipeline *pipe = cmd->gfx_pipeline;
    struct a510_framebuffer *fb = cmd->framebuffer;
    const struct ir3_shader_variant *fs = pipe->fs_variant;
-
-   /* 1. Render target component mask */
-   uint32_t rt_comp[8] = { 0 };
    const struct a510_rp_subpass *sp = a510_cur_subpass(cmd);
    uint32_t nr_cbufs = sp ? sp->color_count : 0u;
-   for (uint32_t i = 0u; i < nr_cbufs && i < 8u; ++i) {
-      uint32_t att_idx = sp->color_attachments[i];
-      if (att_idx != VK_ATTACHMENT_UNUSED &&
-          (!fb || (att_idx < fb->attachment_count && fb->attachments[att_idx])))
-         rt_comp[i] = 0xfu;
+
+   /* 1. Render target component mask (only on renderpass/subpass/pipeline change) */
+   if (cmd->gfx_rp_dirty || cmd->gfx_prog_dirty) {
+      uint32_t rt_comp[8] = { 0 };
+      for (uint32_t i = 0u; i < nr_cbufs && i < 8u; ++i) {
+         uint32_t att_idx = sp->color_attachments[i];
+         if (att_idx != VK_ATTACHMENT_UNUSED &&
+             (!fb || (att_idx < fb->attachment_count && fb->attachments[att_idx])))
+            rt_comp[i] = 0xfu;
+      }
+      a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_COMPONENTS, 1u);
+      a510_ib_push(ib, A5XX_RB_RENDER_COMPONENTS_RT0(rt_comp[0]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT1(rt_comp[1]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT2(rt_comp[2]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT3(rt_comp[3]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT4(rt_comp[4]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT5(rt_comp[5]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT6(rt_comp[6]) |
+                       A5XX_RB_RENDER_COMPONENTS_RT7(rt_comp[7]));
    }
-   a510_ib_pkt4(ib, REG_A5XX_RB_RENDER_COMPONENTS, 1u);
-   a510_ib_push(ib, A5XX_RB_RENDER_COMPONENTS_RT0(rt_comp[0]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT1(rt_comp[1]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT2(rt_comp[2]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT3(rt_comp[3]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT4(rt_comp[4]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT5(rt_comp[5]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT6(rt_comp[6]) |
-                    A5XX_RB_RENDER_COMPONENTS_RT7(rt_comp[7]));
 
    /* 2. Alpha / Stencil / Depth */
-   a510_ib_pkt4(ib, REG_A5XX_RB_ALPHA_CONTROL, 1u);
-   a510_ib_push(ib, 0u);
-   a510_ib_pkt4(ib, REG_A5XX_RB_STENCIL_CONTROL, 1u);
-   a510_ib_push(ib, pipe->rb_stencil_control);
-   uint32_t sref_f = pipe->rb_stencilrefmask;
-   uint32_t sref_b = pipe->rb_stencilrefmask_bf;
-   if (pipe->dynamic_stencil_reference) {
-      sref_f = (sref_f & ~0xFFu) | A5XX_RB_STENCILREFMASK_STENCILREF(cmd->stencil_ref[0]);
-      sref_b = (sref_b & ~0xFFu) | A5XX_RB_STENCILREFMASK_BF_STENCILREF(cmd->stencil_ref[1]);
+   if (cmd->gfx_prog_dirty || cmd->gfx_rp_dirty) {
+      a510_ib_pkt4(ib, REG_A5XX_RB_ALPHA_CONTROL, 1u);
+      a510_ib_push(ib, 0u);
+      a510_ib_pkt4(ib, REG_A5XX_RB_STENCIL_CONTROL, 1u);
+      a510_ib_push(ib, pipe->rb_stencil_control);
+      bool fragz = fs->no_earlyz || fs->has_kill || fs->writes_pos;
+      a510_ib_pkt4(ib, REG_A5XX_RB_DEPTH_CNTL, 1u);
+      a510_ib_push(ib, pipe->rb_depth_cntl);
+      a510_ib_pkt4(ib, REG_A5XX_RB_DEPTH_PLANE_CNTL, 1u);
+      a510_ib_push(ib, COND(fragz, A5XX_RB_DEPTH_PLANE_CNTL_FRAG_WRITES_Z) |
+                       COND(fragz && fs->fragcoord_compmask != 0u, A5XX_RB_DEPTH_PLANE_CNTL_UNK1));
+      a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_DEPTH_PLANE_CNTL, 1u);
+      a510_ib_push(ib, COND(fragz, A5XX_GRAS_SU_DEPTH_PLANE_CNTL_FRAG_WRITES_Z) |
+                       COND(fragz && fs->fragcoord_compmask != 0u, A5XX_GRAS_SU_DEPTH_PLANE_CNTL_UNK1));
    }
-   a510_ib_pkt4(ib, REG_A5XX_RB_STENCILREFMASK, 2u);
-   a510_ib_push(ib, sref_f);
-   a510_ib_push(ib, sref_b);
+   if (cmd->gfx_prog_dirty || cmd->gfx_stencil_dirty) {
+      uint32_t sref_f = pipe->rb_stencilrefmask;
+      uint32_t sref_b = pipe->rb_stencilrefmask_bf;
+      if (pipe->dynamic_stencil_reference) {
+         sref_f = (sref_f & ~0xFFu) | A5XX_RB_STENCILREFMASK_STENCILREF(cmd->stencil_ref[0]);
+         sref_b = (sref_b & ~0xFFu) | A5XX_RB_STENCILREFMASK_BF_STENCILREF(cmd->stencil_ref[1]);
+      }
+      a510_ib_pkt4(ib, REG_A5XX_RB_STENCILREFMASK, 2u);
+      a510_ib_push(ib, sref_f);
+      a510_ib_push(ib, sref_b);
+   }
 
-   bool fragz = fs->no_earlyz || fs->has_kill || fs->writes_pos;
-   a510_ib_pkt4(ib, REG_A5XX_RB_DEPTH_CNTL, 1u);
-   a510_ib_push(ib, pipe->rb_depth_cntl);
-   a510_ib_pkt4(ib, REG_A5XX_RB_DEPTH_PLANE_CNTL, 1u);
-   a510_ib_push(ib, COND(fragz, A5XX_RB_DEPTH_PLANE_CNTL_FRAG_WRITES_Z) |
-                    COND(fragz && fs->fragcoord_compmask != 0u, A5XX_RB_DEPTH_PLANE_CNTL_UNK1));
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_DEPTH_PLANE_CNTL, 1u);
-   a510_ib_push(ib, COND(fragz, A5XX_GRAS_SU_DEPTH_PLANE_CNTL_FRAG_WRITES_Z) |
-                    COND(fragz && fs->fragcoord_compmask != 0u, A5XX_GRAS_SU_DEPTH_PLANE_CNTL_UNK1));
-
-   /* 3. Scissor & Viewport */
+   /* 3. Scissor & Viewport (emit CP_WAIT_FOR_IDLE + GRAS_CL_VPORT ONLY when viewport values change!) */
    uint32_t fb_w = fb ? fb->width : 64u;
    uint32_t fb_h = fb ? fb->height : 64u;
-   VkRect2D sc = { { 0, 0 }, { fb_w, fb_h } };
-   if (pipe->dynamic_scissor && cmd->scissor_set)
-      sc = cmd->scissor;
-   else if (pipe->has_static_scissor)
-      sc = pipe->static_scissor;
-   uint64_t sminx = (uint64_t)MAX2(sc.offset.x, 0);
-   uint64_t sminy = (uint64_t)MAX2(sc.offset.y, 0);
-   uint64_t smaxx = (sc.extent.width > 0u) ? (sminx + (uint64_t)sc.extent.width - 1ull) : sminx;
-   uint64_t smaxy = (sc.extent.height > 0u) ? (sminy + (uint64_t)sc.extent.height - 1ull) : sminy;
-   uint32_t minx = (uint32_t)MIN2(sminx, 16383ull);
-   uint32_t miny = (uint32_t)MIN2(sminy, 16383ull);
-   uint32_t maxx = (uint32_t)MIN2(smaxx, 16383ull);
-   uint32_t maxy = (uint32_t)MIN2(smaxy, 16383ull);
-   if (maxx < minx) maxx = minx;
-   if (maxy < miny) maxy = miny;
+   if (cmd->gfx_sc_dirty || cmd->gfx_prog_dirty || !cmd->emitted_sc_valid) {
+      VkRect2D sc = { { 0, 0 }, { fb_w, fb_h } };
+      if (pipe->dynamic_scissor && cmd->scissor_set)
+         sc = cmd->scissor;
+      else if (pipe->has_static_scissor)
+         sc = pipe->static_scissor;
+      uint64_t sminx = (uint64_t)MAX2(sc.offset.x, 0);
+      uint64_t sminy = (uint64_t)MAX2(sc.offset.y, 0);
+      uint64_t smaxx = (sc.extent.width > 0u) ? (sminx + (uint64_t)sc.extent.width - 1ull) : sminx;
+      uint64_t smaxy = (sc.extent.height > 0u) ? (sminy + (uint64_t)sc.extent.height - 1ull) : sminy;
+      uint32_t minx = (uint32_t)MIN2(sminx, 16383ull);
+      uint32_t miny = (uint32_t)MIN2(sminy, 16383ull);
+      uint32_t maxx = (uint32_t)MIN2(smaxx, 16383ull);
+      uint32_t maxy = (uint32_t)MIN2(smaxy, 16383ull);
+      if (maxx < minx) maxx = minx;
+      if (maxy < miny) maxy = miny;
+      uint32_t cur_sc[4] = { minx, miny, maxx, maxy };
+      if (!cmd->emitted_sc_valid || memcmp(cmd->emitted_sc, cur_sc, sizeof(cur_sc)) != 0) {
+         a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0, 2u);
+         a510_ib_push(ib, A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(minx) | A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(miny));
+         a510_ib_push(ib, A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(maxx) | A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(maxy));
+         a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0, 2u);
+         a510_ib_push(ib, A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(minx) | A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(miny));
+         a510_ib_push(ib, A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(maxx) | A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(maxy));
+         memcpy(cmd->emitted_sc, cur_sc, sizeof(cur_sc));
+         cmd->emitted_sc_valid = true;
+      }
+   }
 
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0, 2u);
-   a510_ib_push(ib, A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(minx) | A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(miny));
-   a510_ib_push(ib, A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(maxx) | A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(maxy));
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0, 2u);
-   a510_ib_push(ib, A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(minx) | A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(miny));
-   a510_ib_push(ib, A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(maxx) | A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(maxy));
+   if (cmd->gfx_vp_dirty || cmd->gfx_prog_dirty || !cmd->emitted_vp_valid) {
+      VkViewport vp = { 0.0f, 0.0f, (float)fb_w, (float)fb_h, 0.0f, 1.0f };
+      if (pipe->dynamic_viewport && cmd->viewport_set)
+         vp = cmd->viewport;
+      else if (pipe->has_static_viewport)
+         vp = pipe->static_viewport;
 
-   VkViewport vp = { 0.0f, 0.0f, (float)fb_w, (float)fb_h, 0.0f, 1.0f };
-   if (pipe->dynamic_viewport && cmd->viewport_set)
-      vp = cmd->viewport;
-   else if (pipe->has_static_viewport)
-      vp = pipe->static_viewport;
+      float xscale = vp.width * 0.5f;
+      float xoff = vp.x + xscale;
+      float yscale = vp.height * 0.5f;
+      float yoff = vp.y + yscale;
+      float zscale = vp.maxDepth - vp.minDepth;
+      float zoff = vp.minDepth;
+      float cur_vp[6] = { xoff, xscale, yoff, yscale, zoff, zscale };
+      if (!cmd->emitted_vp_valid || memcmp(cmd->emitted_vp, cur_vp, sizeof(cur_vp)) != 0) {
+         a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
+         a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_VPORT_XOFFSET_0, 6u);
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_XOFFSET_0(xoff));
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_XSCALE_0(xscale));
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_YOFFSET_0(yoff));
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_YSCALE_0(yscale));
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_ZOFFSET_0(zoff));
+         a510_ib_push(ib, A5XX_GRAS_CL_VPORT_ZSCALE_0(zscale));
+         memcpy(cmd->emitted_vp, cur_vp, sizeof(cur_vp));
+         cmd->emitted_vp_valid = true;
+      }
+   }
 
-   float xscale = vp.width * 0.5f;
-   float xoff = vp.x + xscale;
-   float yscale = vp.height * 0.5f;
-   float yoff = vp.y + yscale;
-   float zscale = vp.maxDepth - vp.minDepth;
-   float zoff = vp.minDepth;
-
-   a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_VPORT_XOFFSET_0, 6u);
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_XOFFSET_0(xoff));
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_XSCALE_0(xscale));
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_YOFFSET_0(yoff));
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_YSCALE_0(yscale));
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_ZOFFSET_0(zoff));
-   a510_ib_push(ib, A5XX_GRAS_CL_VPORT_ZSCALE_0(zscale));
-
-   /* 4. Emit VS + FS shaders & linkage */
-   uint32_t vs_const_dw = 0u, fs_const_dw = 0u;
-   uint32_t max_loc = a510_emit_graphics_program(cmd, &vs_const_dw, &fs_const_dw);
+   /* 4. Emit VS + FS shaders & linkage (ONLY on pipeline change!) */
+   if (cmd->gfx_prog_dirty) {
+      uint32_t vs_const_dw = 0u, fs_const_dw = 0u;
+      cmd->gfx_cached_max_loc = a510_emit_graphics_program(cmd, &vs_const_dw, &fs_const_dw);
+      cmd->gfx_cached_vs_const_dw = vs_const_dw;
+      cmd->gfx_cached_fs_const_dw = fs_const_dw;
+   }
+   uint32_t max_loc = cmd->gfx_cached_max_loc;
+   uint32_t vs_const_dw = cmd->gfx_cached_vs_const_dw;
+   uint32_t fs_const_dw = cmd->gfx_cached_fs_const_dw;
 
    /* 5. Rasterizer & PC_PRIMITIVE_CNTL */
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_CNTL, 1u);
-   a510_ib_push(ib, pipe->gras_su_cntl);
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_POINT_MINMAX, 2u);
-   a510_ib_push(ib, A5XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) | A5XX_GRAS_SU_POINT_MINMAX_MAX(4092.0f));
-   a510_ib_push(ib, A5XX_GRAS_SU_POINT_SIZE(1.0f));
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3u);
-   a510_ib_push(ib, 0u); a510_ib_push(ib, 0u); a510_ib_push(ib, 0u);
-   a510_ib_pkt4(ib, REG_A5XX_PC_RASTER_CNTL, 1u);
-   a510_ib_push(ib, pipe->pc_raster_cntl);
-   a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
-   a510_ib_push(ib, pipe->gras_cl_cntl);
-   a510_ib_pkt4(ib, REG_A5XX_PC_PRIMITIVE_CNTL, 1u);
-   a510_ib_push(ib, pipe->pc_primitive_cntl |
-                    A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(max_loc) |
-                    COND(pipe->primitive_restart && indexed, A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART));
+   if (cmd->gfx_prog_dirty || cmd->gfx_rp_dirty) {
+      a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_CNTL, 1u);
+      a510_ib_push(ib, pipe->gras_su_cntl);
+      a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_POINT_MINMAX, 2u);
+      a510_ib_push(ib, A5XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) | A5XX_GRAS_SU_POINT_MINMAX_MAX(4092.0f));
+      a510_ib_push(ib, A5XX_GRAS_SU_POINT_SIZE(1.0f));
+      a510_ib_pkt4(ib, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3u);
+      a510_ib_push(ib, 0u); a510_ib_push(ib, 0u); a510_ib_push(ib, 0u);
+      a510_ib_pkt4(ib, REG_A5XX_PC_RASTER_CNTL, 1u);
+      a510_ib_push(ib, pipe->pc_raster_cntl);
+      a510_ib_pkt4(ib, REG_A5XX_GRAS_CL_CNTL, 1u);
+      a510_ib_push(ib, pipe->gras_cl_cntl);
+   }
+   if (cmd->gfx_prog_dirty || pipe->primitive_restart) {
+      a510_ib_pkt4(ib, REG_A5XX_PC_PRIMITIVE_CNTL, 1u);
+      a510_ib_push(ib, pipe->pc_primitive_cntl |
+                       A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(max_loc) |
+                       COND(pipe->primitive_restart && indexed, A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART));
+   }
 
    /* 6. FS Output Control */
-   uint32_t posz_regid = ir3_find_output_regid(fs, FRAG_RESULT_DEPTH);
-   uint32_t out_nr = pipe->rasterizer_discard ? 0u : nr_cbufs;
-   a510_ib_pkt4(ib, REG_A5XX_RB_FS_OUTPUT_CNTL, 1u);
-   a510_ib_push(ib, A5XX_RB_FS_OUTPUT_CNTL_MRT(out_nr) |
-                    COND(fs->writes_pos, A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_Z));
-   a510_ib_pkt4(ib, REG_A5XX_SP_FS_OUTPUT_CNTL, 1u);
-   a510_ib_push(ib, A5XX_SP_FS_OUTPUT_CNTL_MRT(out_nr) |
-                    A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID(posz_regid) |
-                    A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID(regid(63, 0)));
+   if (cmd->gfx_prog_dirty || cmd->gfx_rp_dirty) {
+      uint32_t posz_regid = ir3_find_output_regid(fs, FRAG_RESULT_DEPTH);
+      uint32_t out_nr = pipe->rasterizer_discard ? 0u : nr_cbufs;
+      a510_ib_pkt4(ib, REG_A5XX_RB_FS_OUTPUT_CNTL, 1u);
+      a510_ib_push(ib, A5XX_RB_FS_OUTPUT_CNTL_MRT(out_nr) |
+                       COND(fs->writes_pos, A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_Z));
+      a510_ib_pkt4(ib, REG_A5XX_SP_FS_OUTPUT_CNTL, 1u);
+      a510_ib_push(ib, A5XX_SP_FS_OUTPUT_CNTL_MRT(out_nr) |
+                       A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID(posz_regid) |
+                       A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID(regid(63, 0)));
 
-   /* 7. Blend state */
-   for (uint32_t i = 0u; i < A510_MAX_COLOR_ATTACHMENTS; ++i) {
-      a510_ib_pkt4(ib, REG_A5XX_RB_MRT_CONTROL(i), 1u);
-      a510_ib_push(ib, pipe->rb_mrt_control[i]);
-      a510_ib_pkt4(ib, REG_A5XX_RB_MRT_BLEND_CONTROL(i), 1u);
-      a510_ib_push(ib, pipe->rb_mrt_blend_control[i]);
+      /* 7. Blend state (static per pipeline) */
+      for (uint32_t i = 0u; i < A510_MAX_COLOR_ATTACHMENTS; ++i) {
+         a510_ib_pkt4(ib, REG_A5XX_RB_MRT_CONTROL(i), 1u);
+         a510_ib_push(ib, pipe->rb_mrt_control[i]);
+         a510_ib_pkt4(ib, REG_A5XX_RB_MRT_BLEND_CONTROL(i), 1u);
+         a510_ib_push(ib, pipe->rb_mrt_blend_control[i]);
+      }
+      a510_ib_pkt4(ib, REG_A5XX_SP_BLEND_CNTL, 1u);
+      a510_ib_push(ib, pipe->sp_blend_cntl);
+      a510_ib_pkt4(ib, REG_A5XX_RB_BLEND_CNTL, 1u);
+      a510_ib_push(ib, pipe->rb_blend_cntl | A5XX_RB_BLEND_CNTL_SAMPLE_MASK(pipe->sample_mask));
    }
-   a510_ib_pkt4(ib, REG_A5XX_SP_BLEND_CNTL, 1u);
-   a510_ib_push(ib, pipe->sp_blend_cntl);
-   a510_ib_pkt4(ib, REG_A5XX_RB_BLEND_CNTL, 1u);
-   a510_ib_push(ib, pipe->rb_blend_cntl | A5XX_RB_BLEND_CNTL_SAMPLE_MASK(pipe->sample_mask));
 
-   const float *bc = (pipe->dynamic_blend_constants && cmd->blend_constants_set)
-                        ? cmd->blend_constants : pipe->static_blend_constants;
-   a510_ib_pkt4(ib, REG_A5XX_RB_BLEND_RED, 8u);
-   a510_ib_push(ib, A5XX_RB_BLEND_RED_FLOAT(bc[0]) |
-                    A5XX_RB_BLEND_RED_UINT((uint32_t)(CLAMP(bc[0], 0.0f, 1.0f) * 255.0f)) |
-                    A5XX_RB_BLEND_RED_SINT((int32_t)(CLAMP(bc[0], -1.0f, 1.0f) * 127.0f)));
-   a510_ib_push(ib, A5XX_RB_BLEND_RED_F32(bc[0]));
-   a510_ib_push(ib, A5XX_RB_BLEND_GREEN_FLOAT(bc[1]) |
-                    A5XX_RB_BLEND_GREEN_UINT((uint32_t)(CLAMP(bc[1], 0.0f, 1.0f) * 255.0f)) |
-                    A5XX_RB_BLEND_GREEN_SINT((int32_t)(CLAMP(bc[1], -1.0f, 1.0f) * 127.0f)));
-   a510_ib_push(ib, A5XX_RB_BLEND_GREEN_F32(bc[1]));
-   a510_ib_push(ib, A5XX_RB_BLEND_BLUE_FLOAT(bc[2]) |
-                    A5XX_RB_BLEND_BLUE_UINT((uint32_t)(CLAMP(bc[2], 0.0f, 1.0f) * 255.0f)) |
-                    A5XX_RB_BLEND_BLUE_SINT((int32_t)(CLAMP(bc[2], -1.0f, 1.0f) * 127.0f)));
-   a510_ib_push(ib, A5XX_RB_BLEND_BLUE_F32(bc[2]));
-   a510_ib_push(ib, A5XX_RB_BLEND_ALPHA_FLOAT(bc[3]) |
-                    A5XX_RB_BLEND_ALPHA_UINT((uint32_t)(CLAMP(bc[3], 0.0f, 1.0f) * 255.0f)) |
-                    A5XX_RB_BLEND_ALPHA_SINT((int32_t)(CLAMP(bc[3], -1.0f, 1.0f) * 127.0f)));
-   a510_ib_push(ib, A5XX_RB_BLEND_ALPHA_F32(bc[3]));
+   if (cmd->gfx_prog_dirty || cmd->gfx_blend_const_dirty) {
+      const float *bc = (pipe->dynamic_blend_constants && cmd->blend_constants_set)
+                           ? cmd->blend_constants : pipe->static_blend_constants;
+      a510_ib_pkt4(ib, REG_A5XX_RB_BLEND_RED, 8u);
+      a510_ib_push(ib, A5XX_RB_BLEND_RED_FLOAT(bc[0]) |
+                       A5XX_RB_BLEND_RED_UINT((uint32_t)(CLAMP(bc[0], 0.0f, 1.0f) * 255.0f)) |
+                       A5XX_RB_BLEND_RED_SINT((int32_t)(CLAMP(bc[0], -1.0f, 1.0f) * 127.0f)));
+      a510_ib_push(ib, A5XX_RB_BLEND_RED_F32(bc[0]));
+      a510_ib_push(ib, A5XX_RB_BLEND_GREEN_FLOAT(bc[1]) |
+                       A5XX_RB_BLEND_GREEN_UINT((uint32_t)(CLAMP(bc[1], 0.0f, 1.0f) * 255.0f)) |
+                       A5XX_RB_BLEND_GREEN_SINT((int32_t)(CLAMP(bc[1], -1.0f, 1.0f) * 127.0f)));
+      a510_ib_push(ib, A5XX_RB_BLEND_GREEN_F32(bc[1]));
+      a510_ib_push(ib, A5XX_RB_BLEND_BLUE_FLOAT(bc[2]) |
+                       A5XX_RB_BLEND_BLUE_UINT((uint32_t)(CLAMP(bc[2], 0.0f, 1.0f) * 255.0f)) |
+                       A5XX_RB_BLEND_BLUE_SINT((int32_t)(CLAMP(bc[2], -1.0f, 1.0f) * 127.0f)));
+      a510_ib_push(ib, A5XX_RB_BLEND_BLUE_F32(bc[2]));
+      a510_ib_push(ib, A5XX_RB_BLEND_ALPHA_FLOAT(bc[3]) |
+                       A5XX_RB_BLEND_ALPHA_UINT((uint32_t)(CLAMP(bc[3], 0.0f, 1.0f) * 255.0f)) |
+                       A5XX_RB_BLEND_ALPHA_SINT((int32_t)(CLAMP(bc[3], -1.0f, 1.0f) * 127.0f)));
+      a510_ib_push(ib, A5XX_RB_BLEND_ALPHA_F32(bc[3]));
+   }
 
    /* 8. Vertex fetch buffers & VS/FS textures, SSBOs, UBOs, push constants, immediates */
-   a510_emit_vertex_inputs(cmd);
-   a510_emit_gfx_textures(cmd, pipe->vs_variant, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
-   a510_emit_gfx_textures(cmd, pipe->fs_variant, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
+   if (cmd->gfx_vtx_dirty || cmd->gfx_prog_dirty)
+      a510_emit_vertex_inputs(cmd);
+   if (cmd->gfx_desc_dirty || cmd->gfx_prog_dirty) {
+      a510_emit_gfx_textures(cmd, pipe->vs_variant, SB4_VS_TEX, REG_A5XX_TPL1_VS_TEX_COUNT);
+      a510_emit_gfx_textures(cmd, pipe->fs_variant, SB4_FS_TEX, REG_A5XX_TPL1_FS_TEX_COUNT);
+   }
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->vs_variant, pipe->vs_const_iova, SB4_VS_SHADER, SB4_SSBO,
-                                   pipe->vs_push_dwords, vs_const_dw, true, first_vertex, first_instance, indexed);
+                                   pipe->vs_push_dwords, vs_const_dw, true, true,
+                                   first_vertex, first_instance, indexed);
    a510_emit_gfx_ubos_ssbos_consts(cmd, pipe->fs_variant, pipe->fs_const_iova, SB4_FS_SHADER, SB4_SSBO,
-                                   pipe->fs_push_dwords, fs_const_dw, false, 0u, 0u, false);
+                                   pipe->fs_push_dwords, fs_const_dw, false, false,
+                                   0u, 0u, false);
 
    /* FramebufferFetch reads the active linear color attachment through TPL1 (isam).
     * Flush prior RB/CCU writes in BYPASS mode to DRAM and invalidate UCHE/TPL1 so
@@ -2541,6 +2598,16 @@ a510_emit_graphics_draw_state(struct a510_cmd_buffer *cmd,
       a510_emit_uche_invalidate(ib);
       a510_ib_pkt7(ib, CP_WAIT_FOR_IDLE, 0u);
    }
+
+   cmd->gfx_prog_dirty = false;
+   cmd->gfx_rp_dirty = false;
+   cmd->gfx_vp_dirty = false;
+   cmd->gfx_sc_dirty = false;
+   cmd->gfx_blend_const_dirty = false;
+   cmd->gfx_stencil_dirty = false;
+   cmd->gfx_vtx_dirty = false;
+   cmd->gfx_desc_dirty = false;
+   cmd->gfx_push_dirty = false;
 }
 
 static uint32_t
@@ -2574,7 +2641,8 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
        vertexCount == 0u || instanceCount == 0u || a510_scissor_is_empty(cmd))
       return;
-   if (!a510_cmd_ensure_space(cmd, 3072u))
+   uint32_t need_dw = (cmd->gfx_prog_dirty || cmd->gfx_desc_dirty) ? 2560u : 256u;
+   if (!a510_cmd_ensure_space(cmd, need_dw))
       return;
 
    cmd->draw_count++;
@@ -2638,9 +2706,11 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
        !cmd->index_buffer || indexCount == 0u || instanceCount == 0u || a510_scissor_is_empty(cmd))
       return;
-   if (!a510_cmd_ensure_space(cmd, 3072u))
+   uint32_t need_dw = (cmd->gfx_prog_dirty || cmd->gfx_desc_dirty) ? 2560u : 256u;
+   if (!a510_cmd_ensure_space(cmd, need_dw))
       return;
 
+   a510_cmd_mark_read_mem(cmd, cmd->index_buffer->mem);
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, true, (uint32_t)vertexOffset, firstInstance);
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
@@ -2727,9 +2797,11 @@ a510_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
        !buf || drawCount == 0u || a510_scissor_is_empty(cmd))
       return;
-   if (!a510_cmd_ensure_space(cmd, 3072u))
+   uint32_t need_dw = (cmd->gfx_prog_dirty || cmd->gfx_desc_dirty) ? 2560u : 256u;
+   if (!a510_cmd_ensure_space(cmd, need_dw))
       return;
 
+   a510_cmd_mark_read_mem(cmd, buf->mem);
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, false, 0u, 0u);
    A510IbWriter *ib = &cmd->ib;
@@ -2760,9 +2832,12 @@ a510_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    if (!cmd->gfx_pipeline || !cmd->gfx_pipeline->fs_variant || cmd->gfx_pipeline->rasterizer_discard ||
        !buf || !cmd->index_buffer || drawCount == 0u || a510_scissor_is_empty(cmd))
       return;
-   if (!a510_cmd_ensure_space(cmd, 3072u))
+   uint32_t need_dw = (cmd->gfx_prog_dirty || cmd->gfx_desc_dirty) ? 2560u : 256u;
+   if (!a510_cmd_ensure_space(cmd, need_dw))
       return;
 
+   a510_cmd_mark_read_mem(cmd, buf->mem);
+   a510_cmd_mark_read_mem(cmd, cmd->index_buffer->mem);
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, true, 0u, 0u);
    uint32_t idx_bytes = (cmd->index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
