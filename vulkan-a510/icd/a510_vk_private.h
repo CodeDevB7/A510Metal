@@ -67,6 +67,7 @@
 #define A510_MAX_PUSH_CONST_BYTES   128u
 #define A510_CMD_BO_BYTES           (128u * 1024u) /* 128 KiB per command IB chunk (chains up to 64 chunks = 8 MiB) */
 #define A510_MAX_CMD_CHUNKS         64u
+#define A510_MAX_TRACKED_IMPORTS    128u
 #define A510_SHADER_ARENA_BYTES     (2u * 1024u * 1024u) /* 2 MiB shared shader BO */
 
 struct a510_image_view;
@@ -150,6 +151,8 @@ struct a510_device {
    simple_mtx_t submit_mtx;
    uint64_t last_submitted_fence;
    uint64_t completed_fence;
+   uint64_t last_dirty_import_fence;
+   uint64_t synced_dirty_fence;
    uint32_t max_submit_dwords;
    uint32_t last_submit_dwords;
    uint32_t last_submit_slices;
@@ -484,13 +487,15 @@ struct a510_cmd_buffer {
    /* Per-command-buffer diagnostic counters for first large frame */
    uint32_t draw_count;
    uint32_t blit2d_count;
+#ifdef A510_ENABLE_RP_XRAY
    struct a510_rp_xray xray;
+#endif
 
    /* Imported host BOs written/read by this command buffer (for selective KMD bounce sync) */
-   uint64_t dirty_imports[15];
+   uint64_t dirty_imports[A510_MAX_TRACKED_IMPORTS];
    uint32_t dirty_import_count;
    bool dirty_import_overflow;
-   uint64_t read_imports[15];
+   uint64_t read_imports[A510_MAX_TRACKED_IMPORTS];
    uint32_t read_import_count;
    bool read_import_overflow;
 };
@@ -606,7 +611,7 @@ static inline void a510_cmd_mark_written_handle(struct a510_cmd_buffer *cmd, uin
    for (uint32_t i = 0u; i < cmd->dirty_import_count; ++i) {
       if (cmd->dirty_imports[i] == handle) return;
    }
-   if (cmd->dirty_import_count < 15u) {
+   if (cmd->dirty_import_count < A510_MAX_TRACKED_IMPORTS) {
       cmd->dirty_imports[cmd->dirty_import_count++] = handle;
    } else {
       cmd->dirty_import_overflow = true;
@@ -624,7 +629,7 @@ static inline void a510_cmd_mark_read_handle(struct a510_cmd_buffer *cmd, uint64
    for (uint32_t i = 0u; i < cmd->read_import_count; ++i) {
       if (cmd->read_imports[i] == handle) return;
    }
-   if (cmd->read_import_count < 15u) {
+   if (cmd->read_import_count < A510_MAX_TRACKED_IMPORTS) {
       cmd->read_imports[cmd->read_import_count++] = handle;
    } else {
       cmd->read_import_overflow = true;

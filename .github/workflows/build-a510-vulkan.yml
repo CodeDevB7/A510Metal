@@ -6,12 +6,12 @@ on:
       runner:
         description: 'macOS runner label'
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-15'
         type: choice
         options:
-          - macos-15-intel
-          - macos-26
           - macos-15
+          - macos-26
+          - macos-15-intel
           - macos-14
       skip_ios:
         description: 'Skip macOS build-ios17 job (run Linux IR3 inspection only)'
@@ -20,6 +20,7 @@ on:
         type: boolean
   push:
     paths:
+      - 'kernel/NativeAdrenoABI_v2.h'
       - 'vulkan-a510/**'
       - 'ios-bundle/**'
       - '.github/workflows/build-a510-vulkan.yml'
@@ -182,7 +183,7 @@ jobs:
           mkdir -p "$FIX" "$AM"
           git -C "$AM" init -q
           git -C "$AM" remote add origin https://github.com/UniXNU/AdrenoMetal.git
-          git -C "$AM" fetch --depth 1 --filter=blob:none origin c68f9a1db77961e0f7e18e48f95aeb95ac649650
+          git -C "$AM" fetch --depth 1 --filter=blob:none origin 73f30451430109b69e5bf3897c9c70a08812a984
           git -C "$AM" checkout -q FETCH_HEAD
 
           # 1. Assemble AIR fixtures via Ubuntu llvm-as (avoids building LLVM from source on macos-15-intel)
@@ -230,10 +231,26 @@ jobs:
   build-ios17:
     needs: inspect-ir3-linux
     if: github.event_name != 'workflow_dispatch' || inputs.skip_ios != true
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout A510Metal
         uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          selected=""
+          for app in /Applications/Xcode_26.6.app /Applications/Xcode_26*.app /Applications/Xcode_16.4.app /Applications/Xcode_16*.app /Applications/Xcode.app; do
+            if [ -d "$app/Contents/Developer" ]; then
+              sudo xcode-select --switch "$app/Contents/Developer"
+              selected="$app"
+              break
+            fi
+          done
+          test -n "$selected"
+          echo "Selected Xcode: $selected"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Download precompiled shader fixtures from Linux
         uses: actions/download-artifact@v4
@@ -241,14 +258,14 @@ jobs:
           name: a510-shader-fixtures
           path: ${{ runner.temp }}/a510-shader-fixtures
 
-      - name: Cache metal2vulkan bridge staticlib (963f0e64 + c68f9a1d)
+      - name: Cache metal2vulkan bridge staticlib (963f0e64 + 73f30451)
         id: cache-bridge
         uses: actions/cache@v4
         with:
           path: |
             ${{ runner.temp }}/a510-metal-bridge-cache/libadreno_metal_bridge.a
             ${{ runner.temp }}/a510-metal-bridge-cache/AdrenoMetal
-          key: a510-m2v-bridge-${{ runner.os }}-${{ runner.arch }}-963f0e64-c68f9a1d-v1
+          key: a510-m2v-bridge-${{ runner.os }}-${{ runner.arch }}-963f0e64-73f30451-v1
 
       - name: Install Mesa cross-build dependencies
         run: |
@@ -382,13 +399,13 @@ jobs:
           git -C "$M2V" fetch --depth 1 --filter=blob:none origin 963f0e64f103d2e682cd0cc454a8fe50f52c8cbb
           git -C "$M2V" checkout -q FETCH_HEAD
 
-          # 2. Checkout pinned UniXNU/AdrenoMetal (c68f9a1d, MIT) for bridge + Objective-C Metal frontend
+          # 2. Checkout pinned UniXNU/AdrenoMetal (73f30451, MIT; latest 963f0e64 Vulkan 1.2 compatible)
           git -C "$AM" init -q
           git -C "$AM" remote add origin https://github.com/UniXNU/AdrenoMetal.git
-          git -C "$AM" fetch --depth 1 --filter=blob:none origin c68f9a1db77961e0f7e18e48f95aeb95ac649650
+          git -C "$AM" fetch --depth 1 --filter=blob:none origin 73f30451430109b69e5bf3897c9c70a08812a984
           git -C "$AM" checkout -q FETCH_HEAD
 
-          # 3. Apply recorded metal2vulkan patches
+          # 3. Apply recorded metal2vulkan 963f0e64 patches (0002..0036)
           for p in \
             0002-resource-wait-storage-dependencies.patch \
             0003-cache-device-entry-point-priming.patch \
@@ -414,7 +431,13 @@ jobs:
             0026-frame-diagnostic-links.patch \
             0027-bounded-image-reuse.patch \
             0029-latency-stage-selection.patch \
-            0030-spare-image-blocks-give-room.patch; do
+            0030-spare-image-blocks-give-room.patch \
+            0031-memory-kinds-by-size.patch \
+            0032-shader-cache-touch-refused-once.patch \
+            0033-room-thread-ages-spares-in-a-section.patch \
+            0034-parked-objects-and-kept-blocks-age-by-time.patch \
+            0035-ycbcr-surface-textures-over-their-planes.patch \
+            0036-system-shader-cache-layer.patch; do
             git -C "$M2V" apply "$AM/bridge/patches/$p"
           done
 
@@ -449,7 +472,7 @@ jobs:
           codegen-units = 4
           EOF
 
-          NMB_RUNTIME_ID="a510metal-963f0e64-c68f9a1d" \
+          NMB_RUNTIME_ID="a510metal-963f0e64-73f30451" \
           NMB_FIXTURE_AIR="$BRIDGE_OUT/runtime_examples.air" \
           NMB_FC_AIR="$BRIDGE_OUT/function_constant.air" \
           NMB_SCANOUT_AIR="$BRIDGE_OUT/scanout_convert.air" \
@@ -475,10 +498,15 @@ jobs:
           # 1. Copy precompiled smoke SPIR-V header from inspect-ir3-linux
           cp "$RUNNER_TEMP/a510-shader-fixtures/A510SmokeShaders.h" "$STAGE/A510SmokeShaders.h"
 
+          # 1b. Apply PR #79 NBCommandBuffer monitor deadlock backport onto AdrenoMetal@73f3045143
+          if ! grep -q '_callbackLock' "$AM/NativeBridgeMetalFrontend.mm"; then
+            git -C "$AM" apply "$GITHUB_WORKSPACE/ios-bundle/patches/adrenometal-73f30451-pr79-cb-monitor.patch"
+          fi
+
           # 2. Build NativeAdrenoMetal.bundle executable (A510 plugin + UniXNU Metal frontend + metal2vulkan bridge)
           xcrun clang++ -target arm64-apple-ios17.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
             -Wno-deprecated-declarations -std=c++17 -fobjc-arc -bundle \
-            -DA510_HAVE_METAL_BRIDGE=1 -DNATIVE_METAL_BUILD_ID='"a510metal-stage3b"' \
+            -DA510_HAVE_METAL_BRIDGE=1 -DNATIVE_METAL_BUILD_ID='"a510metal-73f30451"' \
             -I "$MESA/include" -I "$STAGE" -I ios-bundle -I "$AM" \
             -x objective-c++ ios-bundle/NativeAdrenoMetalPlugin.mm "$AM/NativeBridgeMetalFrontend.mm" \
             -x none "$BRIDGE_LIB" -Wl,-dead_strip \

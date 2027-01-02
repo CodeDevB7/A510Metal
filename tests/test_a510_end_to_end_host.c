@@ -39,6 +39,8 @@ typedef struct {
     uint64_t next_bo_pa;
     uint64_t completed_fence;
     uint64_t timestamp_ticks;
+    struct NativeAdrenoSharedStatus status_page;
+    bool status_mapped;
     A510ClientSession session;
 } E2eEnv;
 
@@ -143,6 +145,19 @@ static void *transport_map(void *ctx, uint32_t token, uint64_t bytes) {
     return p;
 }
 
+static const void *transport_map_status(void *ctx, uint64_t bytes) {
+    E2eEnv *e = (E2eEnv *)ctx;
+    assert(bytes == 4096ull);
+    e->status_mapped = true;
+    return &e->status_page;
+}
+
+static void transport_unmap_status(void *ctx, const void *ptr, uint64_t bytes) {
+    E2eEnv *e = (E2eEnv *)ctx;
+    assert(ptr == &e->status_page && bytes == 4096ull);
+    e->status_mapped = false;
+}
+
 static void verify_ib_stream_parity(const uint32_t *words, size_t count) {
     size_t i = 0;
     while (i < count) {
@@ -211,12 +226,28 @@ int main(void) {
     };
     assert(a510_session_init(&env->session, &backend, &core_ops, &ring, &smmu) == A510_ABI_OK);
 
+    /* Initialize RO shared status page before opening KNL device */
+    env->status_page.magic = NativeAdrenoStatusPageMagic;
+    env->status_page.version = NativeAdrenoStatusPageVer;
+    env->status_page.seq = 2u;
+    env->status_page.global_retired = 0u;
+    env->status_page.fault_epoch = 0u;
+
     /* Open userspace KMD device over NativeAdrenoABI v2 */
-    A510KnlTransport tr = {.ctx = env, .call_struct = transport_call, .map_token = transport_map};
+    A510KnlTransport tr = {
+        .ctx = env,
+        .call_struct = transport_call,
+        .map_token = transport_map,
+        .map_status_page = transport_map_status,
+        .unmap_status_page = transport_unmap_status,
+    };
     A510KnlDevice dev;
     assert(a510_knl_open(&dev, &tr) == 0);
+    assert(env->status_mapped && dev.status_page == &env->status_page);
     assert(dev.params.abi_version == NativeAdrenoAbiVersion);
     assert((dev.params.flags & NativeAdrenoParamsHostImport) != 0u);
+    assert((dev.params.flags & NativeAdrenoParamsSubmitManifest) != 0u);
+    assert((dev.params.flags & NativeAdrenoParamsStatusPage) != 0u);
     assert(dev.info.chip_id == A510_CHIP_ID_EXPECTED);
     assert(dev.info.gmem_bytes == 256u * 1024u);
     assert(dev.info.highest_bank_bit == 14u);
@@ -289,10 +320,49 @@ int main(void) {
     /* Out-of-bounds IB size must be rejected */
     assert(a510_knl_submit_ib(&dev, 0u, &ib_bo, 0u, 8192u, &fence) != 0);
 
+    /* Verify single-syscall ScopedImports with 20 imported BOs (> legacy 15-handle cap) */
+    A510KnlBo extra_imps[20];
+    A510KnlScopedImport scoped[20];
+    memset(extra_imps, 0, sizeof(extra_imps));
+    for (uint32_t k = 0u; k < 20u; ++k) {
+        assert(a510_knl_bo_import_host(&dev, host_surface, 4096u, &extra_imps[k]) == 0);
+        scoped[k].handle = extra_imps[k].handle;
+        scoped[k].mode = (k % 3u == 0u) ? NativeAdrenoScopedImportRead
+                       : (k % 3u == 1u) ? NativeAdrenoScopedImportScanoutWrite
+                                        : NativeAdrenoScopedImportReadWrite;
+    }
+    A510KnlIbSlice ib_slice = { &ib_bo, 0u, ib.count * 4u };
+    uint64_t scoped_fence = 0u;
+    assert(a510_knl_submit_ibs_scoped(&dev, 0u, &ib_slice, 1u, scoped, 20u, &scoped_fence) == 0);
+    assert(scoped_fence == 2u);
+    /* Invalid scoped mode or non-imported handle must be rejected */
+    A510KnlScopedImport bad_mode = { imp_bo.handle, 99u };
+    assert(a510_knl_submit_ibs_scoped(&dev, 0u, &ib_slice, 1u, &bad_mode, 1u, &scoped_fence) != 0);
+    A510KnlScopedImport bad_handle = { shader_bo.handle, NativeAdrenoScopedImportRead };
+    assert(a510_knl_submit_ibs_scoped(&dev, 0u, &ib_slice, 1u, &bad_handle, 1u, &scoped_fence) != 0);
+
+    /* Verify RO StatusPage seqlock reader */
+    uint32_t sp_ret = 0u, sp_flt = 0u;
+    env->status_page.global_retired = 2u;
+    env->status_page.fault_epoch = 1u;
+    env->status_page.seq = 4u;
+    assert(a510_knl_poll_status_retired(&dev, &sp_ret, &sp_flt));
+    assert(sp_ret == 2u && sp_flt == 1u);
+    env->status_page.seq = 5u; /* odd seqlock -> unstable, must return false */
+    assert(!a510_knl_poll_status_retired(&dev, &sp_ret, &sp_flt));
+    env->status_page.seq = 6u;
+    assert(a510_knl_poll_status_retired(&dev, &sp_ret, &sp_flt));
+
+    for (uint32_t k = 0u; k < 20u; ++k) {
+        assert(a510_knl_bo_free(&dev, &extra_imps[k]) == 0);
+    }
+
     /* Clean teardown: every SMMU page and BO must be freed with zero leaks */
     assert(a510_knl_bo_free(&dev, &imp_bo) == 0);
     assert(a510_knl_bo_free(&dev, &ib_bo) == 0);
     assert(a510_knl_bo_free(&dev, &shader_bo) == 0);
+    a510_knl_close(&dev);
+    assert(!env->status_mapped && dev.status_page == NULL);
     assert(smmu.mapped_pages == 0u);
     a510_session_destroy(&env->session);
     a510_smmu_domain_destroy(&smmu);

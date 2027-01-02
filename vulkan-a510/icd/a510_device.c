@@ -70,13 +70,37 @@ a510_device_wait_fence(struct a510_device *dev, uint64_t fence, uint64_t timeout
 {
    if (!dev || fence == 0ull)
       return 0;
+   uint64_t dirty_f = __atomic_load_n(&dev->last_dirty_import_fence, __ATOMIC_ACQUIRE);
+   uint64_t synced_f = __atomic_load_n(&dev->synced_dirty_fence, __ATOMIC_ACQUIRE);
+   bool needs_kmd_sync = (dirty_f > synced_f) && (synced_f < fence);
+
    uint64_t done = __atomic_load_n(&dev->completed_fence, __ATOMIC_ACQUIRE);
-   if (fence <= done)
+   if (fence <= done && !needs_kmd_sync)
       return 0;
+
+   /* Bounce-safe zero-syscall StatusPage fast-path when no GPU-written imported BOs
+    * require KMD syncDmaToImported() writeback for this fence. */
+   if (!needs_kmd_sync) {
+      uint32_t retired32 = 0u;
+      if (a510_knl_poll_status_retired(&dev->knl, &retired32, NULL) &&
+          (int32_t)(retired32 - (uint32_t)fence) >= 0) {
+         while (fence > done &&
+                !__atomic_compare_exchange_n(&dev->completed_fence, &done, fence, true,
+                                             __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+         }
+         return 0;
+      }
+   }
+
    int rc = a510_knl_wait_fence(&dev->knl, fence, timeout_ns);
    if (rc == 0) {
       while (fence > done &&
              !__atomic_compare_exchange_n(&dev->completed_fence, &done, fence, true,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+      }
+      uint64_t cur_sync = __atomic_load_n(&dev->synced_dirty_fence, __ATOMIC_ACQUIRE);
+      while (fence > cur_sync &&
+             !__atomic_compare_exchange_n(&dev->synced_dirty_fence, &cur_sync, fence, true,
                                           __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
       }
    }
@@ -789,6 +813,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
    };
    dev->compiler = ir3_compiler_create(NULL, &pdev->dev_id, &pdev->dev_info, &copts);
    if (!dev->compiler) {
+      a510_knl_close(&dev->knl);
       a510_knl_darwin_close(dev->darwin_conn);
       vk_device_finish(&dev->vk);
       simple_mtx_destroy(&dev->submit_mtx);
@@ -804,6 +829,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
    /* Allocate 4 KiB scratch BO for CP_EVENT_WRITE timestamps (PC_CCU_FLUSH_*_TS). */
    if (a510_knl_bo_alloc(&dev->knl, 4096ull, 12u, false, &dev->event_bo) != 0) {
       ir3_compiler_destroy(dev->compiler);
+      a510_knl_close(&dev->knl);
       a510_knl_darwin_close(dev->darwin_conn);
       vk_device_finish(&dev->vk);
       simple_mtx_destroy(&dev->shader_arena_mtx);
@@ -905,6 +931,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
    struct a510_queue *q = vk_zalloc(&dev->vk.alloc, sizeof(*q), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!q) {
       ir3_compiler_destroy(dev->compiler);
+      a510_knl_close(&dev->knl);
       a510_knl_darwin_close(dev->darwin_conn);
       vk_device_finish(&dev->vk);
       simple_mtx_destroy(&dev->submit_mtx);
@@ -923,6 +950,7 @@ a510_CreateDevice(VkPhysicalDevice physicalDevice,
    if (result != VK_SUCCESS) {
       vk_free(&dev->vk.alloc, q);
       ir3_compiler_destroy(dev->compiler);
+      a510_knl_close(&dev->knl);
       a510_knl_darwin_close(dev->darwin_conn);
       vk_device_finish(&dev->vk);
       simple_mtx_destroy(&dev->submit_mtx);
@@ -958,6 +986,7 @@ a510_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       (void)a510_knl_bo_free(&dev->knl, &dev->event_bo);
    if (dev->compiler)
       ir3_compiler_destroy(dev->compiler);
+   a510_knl_close(&dev->knl);
    if (dev->darwin_conn)
       a510_knl_darwin_close(dev->darwin_conn);
    vk_device_finish(&dev->vk);
@@ -1087,6 +1116,10 @@ a510_AllocateMemory(VkDevice _device,
       mem->mapped = host_info->pHostPointer;
    } else {
       rc = a510_knl_bo_alloc(&dev->knl, size, 12u, false, &mem->bo);
+      if (rc != 0 && dev->last_submitted_fence != 0ull) {
+         (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 2000000000ull);
+         rc = a510_knl_bo_alloc(&dev->knl, size, 12u, false, &mem->bo);
+      }
       mem->imported = false;
    }
 

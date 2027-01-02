@@ -1144,8 +1144,10 @@ a510_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
          }
          uint32_t clear_dw[4] = { 0 };
          a510_pack_clear_color(&iv->fmt, &pRenderPassBegin->pClearValues[att].color, clear_dw);
+#ifdef A510_ENABLE_RP_XRAY
          if (c == 0u && (fb->width >= 512u || fb->height >= 512u))
             cmd->xray.clr = clear_dw[0];
+#endif
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_BLIT_CNTL, 1u);
          a510_ib_push(&cmd->ib, A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0 + c));
          a510_ib_pkt4(&cmd->ib, REG_A5XX_RB_CLEAR_CNTL, 1u);
@@ -1806,6 +1808,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd,
    a510_ib_push(ib, 0x000000fcu);
    a510_ib_push(ib, 0x00000000u);
 
+#ifdef A510_ENABLE_RP_XRAY
    if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
       cmd->xray.vs_ilen = vs_instrlen;
       cmd->xray.vs_clen = vs_constlen;
@@ -1819,6 +1822,7 @@ a510_emit_graphics_program(struct a510_cmd_buffer *cmd,
       cmd->xray.link_maxloc = l.max_loc;
       cmd->xray.vtx_regid = vertex_regid;
    }
+#endif
 
    return l.max_loc;
 }
@@ -2061,6 +2065,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
    }
 
    if (pl->num_textures > 0u) {
+#ifdef A510_ENABLE_RP_XRAY
       if (sb == SB4_FS_TEX && (cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
          uint32_t tx_sample = 0u;
          for (uint32_t ti = 0u; ti < pl->num_textures && tx_sample == 0u; ++ti) {
@@ -2080,6 +2085,7 @@ a510_emit_gfx_textures(struct a510_cmd_buffer *cmd,
          }
          cmd->xray.d_tx0 = tx_sample;
       }
+#endif
       a510_ib_pkt7(ib, CP_LOAD_STATE4, 3u + 12u * pl->num_textures);
       a510_ib_push(ib, CP_LOAD_STATE4_0_DST_OFF(0u) |
                        CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
@@ -2647,6 +2653,7 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
 
    cmd->draw_count++;
    a510_emit_graphics_draw_state(cmd, false, firstVertex, firstInstance);
+#ifdef A510_ENABLE_RP_XRAY
    if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
       struct a510_pipeline *p = cmd->gfx_pipeline;
       struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
@@ -2675,6 +2682,7 @@ a510_CmdDraw(VkCommandBuffer commandBuffer,
       cmd->xray.d_ubo = pl ? pl->num_ubos : 0u;
       cmd->xray.d_ssbo = pl ? pl->num_ssbos : 0u;
    }
+#endif
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);
@@ -2721,6 +2729,7 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    uint64_t rem_bytes = (cmd->index_buffer->vk.size > idx_off) ? (cmd->index_buffer->vk.size - idx_off) : 0ull;
    uint32_t max_indices = (uint32_t)(rem_bytes / idx_bytes);
 
+#ifdef A510_ENABLE_RP_XRAY
    if ((cmd->xray.w >= 512u || cmd->xray.h >= 512u) && !cmd->xray.has_draw) {
       struct a510_pipeline *p = cmd->gfx_pipeline;
       struct a510_pipeline_layout *pl = cmd->gfx_layout ? cmd->gfx_layout : p->layout;
@@ -2763,6 +2772,7 @@ a510_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       cmd->xray.d_ubo = pl ? pl->num_ubos : 0u;
       cmd->xray.d_ssbo = pl ? pl->num_ssbos : 0u;
    }
+#endif
 
    A510IbWriter *ib = &cmd->ib;
    a510_ib_pkt4(ib, REG_A5XX_VFD_INDEX_OFFSET, 2u);

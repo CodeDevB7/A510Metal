@@ -12,6 +12,8 @@
 #define A510_TUNNEL_MAGIC 0x4E544E4Cu /* 'NTNL' */
 #define A510_TUNNEL_PROBE 0xFFFFFFFFu
 #define A510_MAP_WRITE_COMBINE 0x401u /* kIOMapAnywhere | kIOMapWriteCombineCache */
+#define A510_MAP_READONLY      0x011u /* kIOMapAnywhere | kIOMapReadOnly */
+#define A510_TUNNEL_MAX_IN     4088u  /* 4096 B MIG io_struct_inband_t minus 8 B tunnel hdr */
 
 typedef void *(*CFMutableDictionaryFn)(const char *);
 typedef unsigned (*IOServiceGetMatchingFn)(unsigned, void *);
@@ -53,8 +55,8 @@ static int darwin_call_struct(void *vctx,
         kr = c->call_struct(c->conn, method, in_buf, in_size,
                             out_size ? out_buf : NULL, out_size ? &out_bytes : NULL);
     } else {
-        uint8_t buf[8u + sizeof(struct NativeAdrenoAbiSubmit)];
-        if (in_size > sizeof(struct NativeAdrenoAbiSubmit)) {
+        uint8_t buf[8u + A510_TUNNEL_MAX_IN];
+        if (in_size > A510_TUNNEL_MAX_IN) {
             pthread_mutex_unlock(&c->lock);
             return -2;
         }
@@ -91,6 +93,31 @@ static void darwin_unmap_token(void *vctx, uint32_t token, void *ptr, uint64_t b
         return;
     }
     (void)c->unmap_mem64(c->conn, token, mach_task_self(), (uint64_t)(uintptr_t)ptr);
+}
+
+static const void *darwin_map_status_page(void *vctx, uint64_t bytes) {
+    A510DarwinConn *c = (A510DarwinConn *)vctx;
+    if (!c || !c->conn || !c->map_mem64) {
+        return NULL;
+    }
+    uint64_t addr = 0u;
+    uint64_t len = 0u;
+    int kr = c->map_mem64(c->conn, NativeAdrenoStatusPageType, mach_task_self(),
+                          &addr, &len, A510_MAP_READONLY);
+    if (kr != 0 || addr == 0u || len < bytes) {
+        return NULL;
+    }
+    return (const void *)(uintptr_t)addr;
+}
+
+static void darwin_unmap_status_page(void *vctx, const void *ptr, uint64_t bytes) {
+    (void)bytes;
+    A510DarwinConn *c = (A510DarwinConn *)vctx;
+    if (!c || !c->conn || !c->unmap_mem64 || !ptr) {
+        return;
+    }
+    (void)c->unmap_mem64(c->conn, NativeAdrenoStatusPageType, mach_task_self(),
+                         (uint64_t)(uintptr_t)ptr);
 }
 
 int a510_knl_darwin_open(A510DarwinConn **out_conn, A510KnlDevice *out_dev) {
@@ -177,6 +204,8 @@ int a510_knl_darwin_open(A510DarwinConn **out_conn, A510KnlDevice *out_dev) {
         .call_struct = darwin_call_struct,
         .map_token = darwin_map_token,
         .unmap_token = darwin_unmap_token,
+        .map_status_page = darwin_map_status_page,
+        .unmap_status_page = darwin_unmap_status_page,
     };
     int rc = a510_knl_open(out_dev, &xport);
     if (rc != 0) {

@@ -88,7 +88,9 @@ a510_cmd_reset_state(struct a510_cmd_buffer *cmd)
    cmd->framebuffer = NULL;
    cmd->draw_count = 0u;
    cmd->blit2d_count = 0u;
+#ifdef A510_ENABLE_RP_XRAY
    memset(&cmd->xray, 0, sizeof(cmd->xray));
+#endif
    cmd->dirty_import_count = 0u;
    cmd->dirty_import_overflow = false;
    cmd->read_import_count = 0u;
@@ -115,7 +117,12 @@ a510_cmd_ensure_space(struct a510_cmd_buffer *cmd, size_t min_dwords)
    }
    if (next >= cmd->ib_chunk_count) {
       struct a510_device *dev = cmd->device;
-      if (a510_knl_bo_alloc(&dev->knl, A510_CMD_BO_BYTES, 12u, false, &cmd->ib_chunks[next]) != 0 ||
+      int alloc_rc = a510_knl_bo_alloc(&dev->knl, A510_CMD_BO_BYTES, 12u, false, &cmd->ib_chunks[next]);
+      if (alloc_rc != 0 && dev->last_submitted_fence != 0ull) {
+         (void)a510_device_wait_fence(dev, dev->last_submitted_fence, 2000000000ull);
+         alloc_rc = a510_knl_bo_alloc(&dev->knl, A510_CMD_BO_BYTES, 12u, false, &cmd->ib_chunks[next]);
+      }
+      if (alloc_rc != 0 ||
           a510_knl_bo_cpu_map(&dev->knl, &cmd->ib_chunks[next]) != 0) {
          (void)a510_knl_bo_free(&dev->knl, &cmd->ib_chunks[next]);
          memset(&cmd->ib_chunks[next], 0, sizeof(cmd->ib_chunks[next]));
@@ -1178,6 +1185,34 @@ a510_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer, VkDevi
 
 /* ---------- Queue Submission ---------- */
 
+static void
+a510_send_legacy_import_notes(A510KnlDevice *knl,
+                              uint32_t kind,
+                              const uint64_t *handles,
+                              uint32_t count,
+                              bool overflow)
+{
+   uint32_t words[NativeAdrenoNoteWords];
+   if (overflow) {
+      words[0] = 0xFFFFFFFFu;
+      (void)a510_knl_note(knl, kind, words, 1u);
+      return;
+   }
+   if (count == 0u) {
+      (void)a510_knl_note(knl, kind, words, 0u);
+      return;
+   }
+   /* Send in 15-handle chunks (30 x uint32_t per Note); KMD accumulates within a submit. */
+   for (uint32_t off = 0u; off < count; off += 15u) {
+      uint32_t batch = MIN2(15u, count - off);
+      for (uint32_t k = 0u; k < batch; ++k) {
+         words[k * 2u + 0u] = (uint32_t)(handles[off + k] & 0xFFFFFFFFull);
+         words[k * 2u + 1u] = (uint32_t)(handles[off + k] >> 32);
+      }
+      (void)a510_knl_note(knl, kind, words, batch * 2u);
+   }
+}
+
 VkResult
 a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
 {
@@ -1193,10 +1228,10 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
          return wr;
    }
 
-   uint64_t dirty_handles[15];
+   uint64_t dirty_handles[A510_MAX_TRACKED_IMPORTS];
    uint32_t dirty_count = 0u;
    bool dirty_overflow = false;
-   uint64_t read_handles[15];
+   uint64_t read_handles[A510_MAX_TRACKED_IMPORTS];
    uint32_t read_count = 0u;
    bool read_overflow = false;
    uint32_t total_dwords = 0u;
@@ -1223,7 +1258,7 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
                if (dirty_handles[k] == h) { dup = true; break; }
             }
             if (!dup) {
-               if (dirty_count < 15u) dirty_handles[dirty_count++] = h;
+               if (dirty_count < A510_MAX_TRACKED_IMPORTS) dirty_handles[dirty_count++] = h;
                else dirty_overflow = true;
             }
          }
@@ -1238,12 +1273,57 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
                if (read_handles[k] == h) { dup = true; break; }
             }
             if (!dup) {
-               if (read_count < 15u) read_handles[read_count++] = h;
+               if (read_count < A510_MAX_TRACKED_IMPORTS) read_handles[read_count++] = h;
                else read_overflow = true;
             }
          }
       }
    }
+
+   /* Merge read + write handles into unified ScopedImports entries for single-syscall submit. */
+   A510KnlScopedImport scoped[NativeAdrenoAbiScopedMaxBuffers];
+   uint32_t scoped_count = 0u;
+   bool scoped_overflow = dirty_overflow || read_overflow;
+   if (!scoped_overflow) {
+      for (uint32_t k = 0u; k < read_count; ++k) {
+         if (scoped_count < NativeAdrenoAbiScopedMaxBuffers) {
+            scoped[scoped_count].handle = read_handles[k];
+            scoped[scoped_count].mode = NativeAdrenoScopedImportRead;
+            scoped_count++;
+         } else {
+            scoped_overflow = true;
+            break;
+         }
+      }
+      for (uint32_t k = 0u; k < dirty_count && !scoped_overflow; ++k) {
+         uint64_t h = dirty_handles[k];
+         bool merged = false;
+         for (uint32_t j = 0u; j < scoped_count; ++j) {
+            if (scoped[j].handle == h) {
+               scoped[j].mode = NativeAdrenoScopedImportReadWrite;
+               merged = true;
+               break;
+            }
+         }
+         if (!merged) {
+            if (scoped_count < NativeAdrenoAbiScopedMaxBuffers) {
+               scoped[scoped_count].handle = h;
+               scoped[scoped_count].mode = NativeAdrenoScopedImportScanoutWrite;
+               scoped_count++;
+            } else {
+               scoped_overflow = true;
+            }
+         }
+      }
+   }
+
+   const bool has_dirty_writes = dirty_overflow || (dirty_count > 0u);
+   const bool use_scoped_single_call =
+      ((dev->knl.params.flags & NativeAdrenoParamsSubmitManifest) != 0u) &&
+      !scoped_overflow &&
+      total_slices > 0u &&
+      total_slices <= NativeAdrenoAbiMaxBuffers &&
+      (total_slices + scoped_count) <= NativeAdrenoAbiScopedMaxBuffers;
 
    uint64_t fence = 0u;
    if (total_slices > 0u) {
@@ -1253,70 +1333,78 @@ a510_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
       if (total_dwords > dev->max_submit_dwords)
          dev->max_submit_dwords = total_dwords;
 
-      uint32_t note_words[NativeAdrenoNoteWords];
-      uint32_t note_count = 0u;
-      if (dirty_overflow) {
-         note_words[0] = 0xFFFFFFFFu;
-         note_count = 1u;
-      } else {
-         for (uint32_t k = 0u; k < dirty_count; ++k) {
-            note_words[k * 2u + 0u] = (uint32_t)(dirty_handles[k] & 0xFFFFFFFFull);
-            note_words[k * 2u + 1u] = (uint32_t)(dirty_handles[k] >> 32);
-         }
-         note_count = dirty_count * 2u;
-      }
-
-      uint32_t read_words[NativeAdrenoNoteWords];
-      uint32_t read_note_count = 0u;
-      if (read_overflow) {
-         read_words[0] = 0xFFFFFFFFu;
-         read_note_count = 1u;
-      } else {
-         for (uint32_t k = 0u; k < read_count; ++k) {
-            read_words[k * 2u + 0u] = (uint32_t)(read_handles[k] & 0xFFFFFFFFull);
-            read_words[k * 2u + 1u] = (uint32_t)(read_handles[k] >> 32);
-         }
-         read_note_count = read_count * 2u;
-      }
-      bool sent_read_note = false;
-
       A510KnlIbSlice slices[NativeAdrenoAbiMaxBuffers];
       size_t slice_count = 0u;
       int rc = 0;
-      for (uint32_t i = 0u; i < submit->command_buffer_count && rc == 0; ++i) {
-         struct a510_cmd_buffer *cmd =
-            container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
-         if (!cmd->has_ib)
-            continue;
-         for (uint32_t c = 0u; c <= cmd->ib_cur_chunk && c < cmd->ib_chunk_count; ++c) {
-            uint32_t dw = (c == cmd->ib_cur_chunk) ? (uint32_t)cmd->ib.count : cmd->ib_chunk_dwords[c];
-            if (dw == 0u)
+
+      if (use_scoped_single_call) {
+         for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
+            struct a510_cmd_buffer *cmd =
+               container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
+            if (!cmd->has_ib)
                continue;
-            slices[slice_count].bo = &cmd->ib_chunks[c];
-            slices[slice_count].offset_bytes = 0u;
-            slices[slice_count].size_bytes = (uint64_t)dw * 4u;
-            slice_count++;
-            if (slice_count == NativeAdrenoAbiMaxBuffers) {
-               (void)a510_knl_note(&dev->knl, 0xA5100001u, note_words, note_count);
-               (void)a510_knl_note(&dev->knl, 0xA5100002u, read_words, sent_read_note ? 0u : read_note_count);
-               sent_read_note = true;
-               rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
-               if (rc == 0 && fence > dev->last_submitted_fence)
-                  dev->last_submitted_fence = fence;
-               slice_count = 0u;
-               if (rc != 0)
-                  break;
+            for (uint32_t c = 0u; c <= cmd->ib_cur_chunk && c < cmd->ib_chunk_count; ++c) {
+               uint32_t dw = (c == cmd->ib_cur_chunk) ? (uint32_t)cmd->ib.count : cmd->ib_chunk_dwords[c];
+               if (dw == 0u)
+                  continue;
+               slices[slice_count].bo = &cmd->ib_chunks[c];
+               slices[slice_count].offset_bytes = 0u;
+               slices[slice_count].size_bytes = (uint64_t)dw * 4u;
+               slice_count++;
             }
          }
-      }
-      if (rc == 0 && slice_count > 0u) {
-         (void)a510_knl_note(&dev->knl, 0xA5100001u, note_words, note_count);
-         (void)a510_knl_note(&dev->knl, 0xA5100002u, read_words, sent_read_note ? 0u : read_note_count);
-         rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
+         rc = a510_knl_submit_ibs_scoped(&dev->knl, 0u, slices, slice_count,
+                                         scoped, scoped_count, &fence);
          if (rc == 0 && fence > dev->last_submitted_fence)
             dev->last_submitted_fence = fence;
+      } else {
+         bool sent_read_note = false;
+         for (uint32_t i = 0u; i < submit->command_buffer_count && rc == 0; ++i) {
+            struct a510_cmd_buffer *cmd =
+               container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);
+            if (!cmd->has_ib)
+               continue;
+            for (uint32_t c = 0u; c <= cmd->ib_cur_chunk && c < cmd->ib_chunk_count; ++c) {
+               uint32_t dw = (c == cmd->ib_cur_chunk) ? (uint32_t)cmd->ib.count : cmd->ib_chunk_dwords[c];
+               if (dw == 0u)
+                  continue;
+               slices[slice_count].bo = &cmd->ib_chunks[c];
+               slices[slice_count].offset_bytes = 0u;
+               slices[slice_count].size_bytes = (uint64_t)dw * 4u;
+               slice_count++;
+               if (slice_count == NativeAdrenoAbiMaxBuffers) {
+                  a510_send_legacy_import_notes(&dev->knl, 0xA5100001u,
+                                                dirty_handles, dirty_count, dirty_overflow);
+                  a510_send_legacy_import_notes(&dev->knl, 0xA5100002u,
+                                                read_handles, sent_read_note ? 0u : read_count,
+                                                sent_read_note ? false : read_overflow);
+                  sent_read_note = true;
+                  rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
+                  if (rc == 0 && fence > dev->last_submitted_fence)
+                     dev->last_submitted_fence = fence;
+                  slice_count = 0u;
+                  if (rc != 0)
+                     break;
+               }
+            }
+         }
+         if (rc == 0 && slice_count > 0u) {
+            a510_send_legacy_import_notes(&dev->knl, 0xA5100001u,
+                                          dirty_handles, dirty_count, dirty_overflow);
+            a510_send_legacy_import_notes(&dev->knl, 0xA5100002u,
+                                          read_handles, sent_read_note ? 0u : read_count,
+                                          sent_read_note ? false : read_overflow);
+            rc = a510_knl_submit_ibs(&dev->knl, 0u, slices, slice_count, &fence);
+            if (rc == 0 && fence > dev->last_submitted_fence)
+               dev->last_submitted_fence = fence;
+         }
       }
       if (rc == 0 && fence != 0ull) {
+         if (has_dirty_writes) {
+            uint64_t prev_df = __atomic_load_n(&dev->last_dirty_import_fence, __ATOMIC_RELAXED);
+            if (fence > prev_df)
+               __atomic_store_n(&dev->last_dirty_import_fence, fence, __ATOMIC_RELEASE);
+         }
          for (uint32_t i = 0u; i < submit->command_buffer_count; ++i) {
             struct a510_cmd_buffer *cmd =
                container_of(submit->command_buffers[i], struct a510_cmd_buffer, vk);

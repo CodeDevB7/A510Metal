@@ -104,7 +104,9 @@ A510AbiStatus a510_dispatch_call(A510ClientSession *s,
             .abi_version = NativeAdrenoAbiVersion,
             .input_bits = A510_SMMU_INPUT_BITS,
             .output_bits = A510_SMMU_OUTPUT_BITS,
-            .flags = s->backend.import_host_pages ? NativeAdrenoParamsHostImport : 0u,
+            .flags = (s->backend.import_host_pages ? NativeAdrenoParamsHostImport : 0u) |
+                     NativeAdrenoParamsSubmitManifest |
+                     NativeAdrenoParamsStatusPage,
             .max_bo_bytes = A510_MAX_BO_BYTES,
         };
         memcpy(out_buf, &p, sizeof(p));
@@ -317,12 +319,21 @@ A510AbiStatus a510_dispatch_call(A510ClientSession *s,
     }
 
     case NativeAdrenoMethodSubmit: {
-        if (!in_buf || in_size != sizeof(struct NativeAdrenoAbiSubmit) ||
+        if (!in_buf ||
+            (in_size != sizeof(struct NativeAdrenoAbiSubmit) &&
+             in_size != sizeof(struct NativeAdrenoAbiSubmitScoped)) ||
             !out_buf || out_size != sizeof(struct NativeAdrenoAbiSubmitReply)) {
             return A510_ABI_ERR_BAD_ARG;
         }
+        const uint32_t max_slots = (in_size == sizeof(struct NativeAdrenoAbiSubmitScoped))
+            ? NativeAdrenoAbiScopedMaxBuffers : NativeAdrenoAbiMaxBuffers;
         const struct NativeAdrenoAbiSubmit *req = (const struct NativeAdrenoAbiSubmit *)in_buf;
-        if (req->reserved != 0u || req->buffer_count == 0u || req->buffer_count > NativeAdrenoAbiMaxBuffers ||
+        const bool scoped = (req->reserved & NativeAdrenoSubmitScopedImports) != 0u;
+        const uint32_t import_count = scoped ? (req->reserved & NativeAdrenoSubmitScopedImportMask) : 0u;
+        if (req->buffer_count == 0u || req->buffer_count > NativeAdrenoAbiMaxBuffers ||
+            (!scoped && req->reserved != 0u) ||
+            (scoped && (req->reserved & ~(NativeAdrenoSubmitScopedImports | NativeAdrenoSubmitScopedImportMask)) != 0u) ||
+            (scoped && import_count > (max_slots - req->buffer_count)) ||
             !queue_is_open(s, req->queue)) {
             return A510_ABI_ERR_BAD_ARG;
         }
@@ -331,9 +342,26 @@ A510AbiStatus a510_dispatch_call(A510ClientSession *s,
                 return A510_ABI_ERR_TIMEOUT;
             }
         }
+        const struct NativeAdrenoAbiSubmitBuffer *slots =
+            (const struct NativeAdrenoAbiSubmitBuffer *)((const uint8_t *)in_buf + 32u);
+        if (scoped) {
+            for (uint32_t i = 0; i < import_count; ++i) {
+                const struct NativeAdrenoAbiSubmitBuffer *imp = &slots[req->buffer_count + i];
+                if (imp->iova != 0ull ||
+                    (imp->bytes != NativeAdrenoScopedImportRead &&
+                     imp->bytes != NativeAdrenoScopedImportScanoutWrite &&
+                     imp->bytes != NativeAdrenoScopedImportReadWrite)) {
+                    return A510_ABI_ERR_BAD_ARG;
+                }
+                A510ClientBo *bo = find_bo(s, imp->handle);
+                if (!bo || !bo->mapped || !bo->imported) {
+                    return A510_ABI_ERR_BAD_ARG;
+                }
+            }
+        }
         A510IbDesc ibs[NativeAdrenoAbiMaxBuffers];
         for (uint32_t i = 0; i < req->buffer_count; ++i) {
-            const struct NativeAdrenoAbiSubmitBuffer *b = &req->buffers[i];
+            const struct NativeAdrenoAbiSubmitBuffer *b = &slots[i];
             if (b->bytes == 0u || (b->bytes & 3u) != 0u || (b->iova & 3u) != 0u) {
                 return A510_ABI_ERR_BAD_ARG;
             }

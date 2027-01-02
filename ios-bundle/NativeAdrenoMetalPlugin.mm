@@ -14,6 +14,7 @@
 #include "bridge/NativeMetalBridge.h"
 #include "bridge/NativeMetalObjects.h"
 #include "NativeBridgeMetalFrontend.h"
+#include "SharedShaderCache.h"
 #endif
 
 @interface _MTLDevice : NSObject
@@ -218,7 +219,13 @@ static id a510_publish_device(unsigned port) {
 
         setenv("METAL2VULKAN_SHADER_CACHE_OPTIONAL", "1", 0);
         char cache_dir[512];
-        a510_make_cache_dir(cache_dir, sizeof(cache_dir));
+        std::string shared_dir = sharedShaderCacheDirectory();
+        if (!shared_dir.empty()) {
+            snprintf(cache_dir, sizeof(cache_dir), "%s", shared_dir.c_str());
+        } else {
+            a510_make_cache_dir(cache_dir, sizeof(cache_dir));
+        }
+        configureShaderDiskCache(cache_dir);
 
         @try {
             g_device = native_bridge_metal_open(icd_path, cache_dir, registryID, a510_pub_missing_cb);

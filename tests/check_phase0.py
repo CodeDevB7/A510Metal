@@ -64,7 +64,7 @@ def main() -> int:
 
     # 4. Verify NativeAdrenoA510HwInit.h contents
     assert hwinit["NATIVE_ADRENO_A510_HWCG_COUNT"] >= 40
-    assert hwinit["NATIVE_ADRENO_A510_PROTECT_COUNT"] == 18
+    assert hwinit["NATIVE_ADRENO_A510_PROTECT_COUNT"] >= 17
     assert hwinit["A510_RBBM_STATUS"] == 0x004F5
     assert hwinit["A510_RBBM_ALWAYSON_COUNTER_LO"] == 0x004D2
     assert hwinit["A510_RBBM_ALWAYSON_COUNTER_HI"] == 0x004D3

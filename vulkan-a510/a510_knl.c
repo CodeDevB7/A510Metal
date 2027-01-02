@@ -42,7 +42,74 @@ int a510_knl_open(A510KnlDevice *dev, const A510KnlTransport *transport) {
         dev->va_cursor = dev->info.va_start;
         dev->va_end = dev->info.va_start + dev->info.va_size;
     }
+    if ((dev->params.flags & NativeAdrenoParamsStatusPage) != 0u &&
+        dev->transport.map_status_page != NULL) {
+        const void *sp = dev->transport.map_status_page(dev->transport.ctx, 4096ull);
+        if (sp != NULL) {
+            const volatile struct NativeAdrenoSharedStatus *st =
+                (const volatile struct NativeAdrenoSharedStatus *)sp;
+            if (st->magic == NativeAdrenoStatusPageMagic &&
+                st->version == NativeAdrenoStatusPageVer) {
+                dev->status_page = st;
+            } else if (dev->transport.unmap_status_page != NULL) {
+                dev->transport.unmap_status_page(dev->transport.ctx, sp, 4096ull);
+            }
+        }
+    }
     return 0;
+}
+
+void a510_knl_close(A510KnlDevice *dev) {
+    if (!dev) {
+        return;
+    }
+    if (dev->status_page != NULL) {
+        if (dev->transport.unmap_status_page != NULL) {
+            dev->transport.unmap_status_page(dev->transport.ctx,
+                                             (const void *)dev->status_page,
+                                             4096ull);
+        }
+        dev->status_page = NULL;
+    }
+}
+
+bool a510_knl_poll_status_retired(const A510KnlDevice *dev,
+                                  uint32_t *out_retired,
+                                  uint32_t *out_faults) {
+    const volatile struct NativeAdrenoSharedStatus *st = dev ? dev->status_page : NULL;
+    if (!st || st->magic != NativeAdrenoStatusPageMagic || st->version != NativeAdrenoStatusPageVer) {
+        return false;
+    }
+    for (int tries = 0; tries < 8; ++tries) {
+        uint32_t seq1 = __atomic_load_n(&st->seq, __ATOMIC_ACQUIRE);
+        if ((seq1 & 1u) != 0u) {
+            continue;
+        }
+        uint32_t retired = st->global_retired;
+        uint32_t faults = st->fault_epoch;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t seq2 = __atomic_load_n(&st->seq, __ATOMIC_ACQUIRE);
+        if (seq1 == seq2) {
+            if (out_retired) *out_retired = retired;
+            if (out_faults) *out_faults = faults;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool a510_knl_query_memory_pressure(A510KnlDevice *dev) {
+    if (!dev || !dev->transport.call_struct) {
+        return false;
+    }
+    struct NativeAdrenoAbiParams p;
+    memset(&p, 0, sizeof(p));
+    if (dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodQuery,
+                                   NULL, 0u, &p, sizeof(p)) != 0) {
+        return false;
+    }
+    dev->params = p;
+    return (p.flags & NativeAdrenoParamsMemoryPressure) != 0u;
 }
 
 int a510_knl_bo_alloc(A510KnlDevice *dev,
@@ -218,6 +285,62 @@ int a510_knl_submit_ibs(A510KnlDevice *dev,
         req.buffers[i].handle = bo->handle;
         req.buffers[i].iova = bo->iova + slices[i].offset_bytes;
         req.buffers[i].bytes = slices[i].size_bytes;
+    }
+    struct NativeAdrenoAbiSubmitReply rep = {0};
+    if (dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodSubmit,
+                                   &req, sizeof(req), &rep, sizeof(rep)) != 0) {
+        return -2;
+    }
+    if (out_fence) {
+        *out_fence = rep.fence;
+    }
+    return 0;
+}
+
+int a510_knl_submit_ibs_scoped(A510KnlDevice *dev,
+                               uint64_t queue,
+                               const A510KnlIbSlice *slices,
+                               size_t slice_count,
+                               const A510KnlScopedImport *imports,
+                               size_t import_count,
+                               uint64_t *out_fence) {
+    if (!dev || !slices || slice_count == 0u || slice_count > NativeAdrenoAbiMaxBuffers) {
+        return -1;
+    }
+    if (import_count > 0u && !imports) {
+        return -1;
+    }
+    if (import_count > (NativeAdrenoAbiScopedMaxBuffers - slice_count)) {
+        return -1;
+    }
+    struct NativeAdrenoAbiSubmitScoped req;
+    memset(&req, 0, sizeof(req));
+    req.buffer_count = (uint32_t)slice_count;
+    req.reserved = NativeAdrenoSubmitScopedImports | (uint32_t)import_count;
+    req.queue = queue;
+    for (size_t i = 0u; i < slice_count; ++i) {
+        const A510KnlBo *bo = slices[i].bo;
+        if (!bo || bo->handle == 0u || slices[i].size_bytes == 0u ||
+            (slices[i].offset_bytes & 3u) != 0u || (slices[i].size_bytes & 3u) != 0u ||
+            slices[i].offset_bytes > bo->bytes ||
+            slices[i].size_bytes > bo->bytes - slices[i].offset_bytes) {
+            return -1;
+        }
+        req.buffers[i].handle = bo->handle;
+        req.buffers[i].iova = bo->iova + slices[i].offset_bytes;
+        req.buffers[i].bytes = slices[i].size_bytes;
+    }
+    for (size_t i = 0u; i < import_count; ++i) {
+        uint32_t mode = imports[i].mode;
+        if (imports[i].handle == 0u ||
+            (mode != NativeAdrenoScopedImportRead &&
+             mode != NativeAdrenoScopedImportScanoutWrite &&
+             mode != NativeAdrenoScopedImportReadWrite)) {
+            return -1;
+        }
+        req.buffers[slice_count + i].handle = imports[i].handle;
+        req.buffers[slice_count + i].iova = 0ull;
+        req.buffers[slice_count + i].bytes = (uint64_t)mode;
     }
     struct NativeAdrenoAbiSubmitReply rep = {0};
     if (dev->transport.call_struct(dev->transport.ctx, NativeAdrenoMethodSubmit,
